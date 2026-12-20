@@ -56,14 +56,22 @@ dialog{border:1px solid var(--border);border-radius:12px;background:var(--surfac
 dialog input{width:100%;font:inherit;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--page);color:var(--ink)}
 dialog ol{font-size:13px;color:var(--ink2);padding-left:18px}
 .foot{font-size:12px;color:var(--muted);margin-top:28px}
+.opt{position:relative;display:inline-block;cursor:help;border-bottom:1px dotted var(--muted);font-size:13px;line-height:1.35}
+.opt .leg{white-space:nowrap}.opt .leg.b{color:var(--good)}.opt .leg.s{color:var(--bad)}
+.opt .tip{display:none;position:absolute;z-index:30;right:0;top:100%;margin-top:6px;width:360px;max-width:80vw;background:var(--surface);color:var(--ink);
+ border:1px solid var(--border);border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:13px;line-height:1.45;cursor:auto;text-align:left;white-space:normal}
+.opt:hover .tip,.opt:focus .tip,.opt:focus-within .tip{display:block}
+.optx b{color:var(--ink)}.optx ul{margin:4px 0;padding-left:18px}.optx li{margin:3px 0}.optx .small{display:block;margin-top:6px}
+.optdetail{margin-top:8px;padding-top:8px;border-top:1px solid var(--grid)}
 @media (max-width:640px){
  table.sig thead{display:none}
  table.sig tr.row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:2px 10px;padding:10px 4px;border-bottom:1px solid var(--grid)}
  table.sig tr.row td{border:0;padding:2px 0}
  table.sig tr.row td::before{content:attr(data-l);display:block;font-size:11px;color:var(--muted)}
- table.sig tr.row td.c-sym{grid-column:1/3}table.sig tr.row td.c-res{grid-column:1/4}
+ table.sig tr.row td.c-sym{grid-column:1/3}table.sig tr.row td.c-res{grid-column:1/4}table.sig tr.row td.c-opt{grid-column:1/4}
+ .opt .tip{display:none!important}.opt{border-bottom:0}
  table.sig td.n{text-align:left}
- table.sig tr.detail{display:block}table.sig tr.detail td{display:block}
+ table.sig tr.detail{display:block}table.sig tr.detail[hidden]{display:none}table.sig tr.detail td{display:block}
 }
 </style></head><body>
 <header class="top"><div class="in">
@@ -102,6 +110,7 @@ dialog ol{font-size:13px;color:var(--ink2);padding-left:18px}
   <h3>What the data said</h3>
   <ul class="ins" id="findings"></ul>
  </section>
+ <p class="foot"><b>Options column</b> is a learning aid: it shows the option trade that would follow the same idea as the stock call (bull call spread for long-term buys, a call for short buys, a put for shorts). Premiums are Black-Scholes estimates from the stock's recent volatility, not live quotes — check the bid/ask in Kite and use limit orders. Lot sizes, expiries and strikes come from Zerodha's public instrument list. Buying options can lose the whole premium.</p>
  <p class="foot">Scans only — it never places orders. Prices from Yahoo Finance (NSE, ~1 min delay). Probabilities are historical win rates of each rule on NIFTY 100 stocks (2015–Apr 2026), not forecasts. Not SEBI-registered; not investment advice. Paper-trade first.</p>
 </main>
 
@@ -163,6 +172,7 @@ async function load(fromApi) {
     }
   } catch (e) { $("#sub").textContent = "No scan data yet — the first scheduled run will create it (" + e.message + ")."; renderFindings(); return; }
   DATA = j;
+  if (!LOTS) try { const r = await fetch("data/lots.json", {cache: "no-store"}); LOTS = r.ok ? await r.json() : null; } catch (e) { LOTS = null; }
   try { const r = await fetch("data/recent_stats.json?t=" + Date.now(), {cache: "no-store"}); RECENT = r.ok ? await r.json() : null; } catch (e) { RECENT = null; }
   render();
 }
@@ -266,7 +276,7 @@ function drawTable(key) {
   const el = $("#tbl-" + key);
   if (!rows.length) { el.innerHTML = `<div class="empty">${(st.filter || "now") === "past" ? "No finished calls yet." : "No signal right now. Most days have none — that is normal for these rules."}</div>`; return; }
   const page = rows.slice(st.page * PAGE, (st.page + 1) * PAGE);
-  el.innerHTML = `<table class="sig"><thead><tr><th>Stock</th><th>Action</th><th class="n">Entry</th><th class="n">Stop</th><th class="n">Target</th><th class="n">Success probability</th><th>Result</th></tr></thead><tbody>` +
+  el.innerHTML = `<table class="sig"><thead><tr><th>Stock</th><th>Action</th><th class="n">Entry</th><th class="n">Stop</th><th class="n">Target</th><th class="n">Success probability</th><th>Options (hover)</th><th>Result</th></tr></thead><tbody>` +
     page.map((s, i) => {
       const tags = (s.preview ? '<span class="tag warn">preview</span>' : "") + (s.over_limit ? '<span class="tag">over daily limit</span>' : "") + (s.late ? '<span class="tag">9:16 record</span>' : "") + (s.manual ? '<span class="tag">manual</span>' : "");
       const id = key + "-" + (st.page * PAGE + i);
@@ -277,8 +287,9 @@ function drawTable(key) {
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
         <td class="n" data-l="Probability"><b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div></td>
+        <td class="c-opt" data-l="Options (tap row for details)">${optionCell(s)}</td>
         <td class="c-res" data-l="Result">${resultCell(s)}</td></tr>
-        <tr class="detail" id="${id}" hidden><td colspan="7">${esc(s.why)}<br><b>Exit:</b> ${esc(s.exit_note)}${s.prob_oos ? ` · 2022–26 win rate ${s.prob_oos}%` : ""}</td></tr>`;
+        <tr class="detail" id="${id}" hidden><td colspan="8">${esc(s.why)}<br><b>Exit:</b> ${esc(s.exit_note)}${s.prob_oos ? ` · 2022–26 win rate ${s.prob_oos}%` : ""}${(() => { const p = !s.preview && optionPlan(s); return p ? `<div class="optdetail"><b>Options version (learning):</b> ${optionExplain(s, p)}</div>` : ""; })()}</td></tr>`;
     }).join("") + `</tbody></table>` + pager(rows.length, st.page);
   el.querySelectorAll("tr.row").forEach(tr => tr.onclick = () => { const d = document.getElementById(tr.dataset.d); d.hidden = !d.hidden; });
   el.querySelectorAll(".pager button").forEach(b => b.onclick = () => { st.page = +b.dataset.go; drawTable(key); });
@@ -293,6 +304,112 @@ function drawWatch(key) {
     page.map(w => `<tr${w.next_open ? ' style="background:color-mix(in srgb,var(--good) 10%,transparent)"' : ""}><td class="sym">${esc(w.sym)}</td><td>${esc(DATA.priors?.[w.strategy]?.name || w.strategy)}</td><td class="n">₹${fmt(w.px)}</td><td>${esc(w.note)}</td></tr>`).join("") +
     `</tbody></table>` + pager(W.length, st.page);
   el.querySelectorAll(".pager button").forEach(b => b.onclick = () => { st.page = +b.dataset.go; drawWatch(key); });
+}
+
+// ---------------------------------------------------------------- options (learning aid, estimates only)
+let LOTS = null;
+const NSE_HOL = new Set(["2027-01-26"]);              // holidays that fall on an expiry Tuesday
+const ymd = d => d.toISOString().slice(0, 10);
+const D = s => new Date(s + "T00:00:00Z");
+const dShort = e => D(e).toLocaleDateString("en-IN", {day: "numeric", month: "short", timeZone: "UTC"});
+const rs = x => "₹" + Math.round(Math.abs(x)).toLocaleString("en-IN");
+const sgn = x => (x >= 0 ? "+" : "−") + rs(x);
+const kfmt = k => Number(k).toLocaleString("en-IN", {maximumFractionDigits: 2});
+function monthlyExpiries(from, n = 4) {               // NSE stock options: last Tuesday, earlier if a holiday
+  const out = []; let y = from.getUTCFullYear(), m = from.getUTCMonth();
+  while (out.length < n) {
+    const d = new Date(Date.UTC(y, m + 1, 0));
+    while (d.getUTCDay() !== 2) d.setUTCDate(d.getUTCDate() - 1);
+    while (NSE_HOL.has(ymd(d)) || d.getUTCDay() % 6 === 0) d.setUTCDate(d.getUTCDate() - 1);
+    if (ymd(d) >= ymd(from)) out.push(ymd(d));
+    if (++m > 11) { m = 0; y++; }
+  }
+  return out;
+}
+function ncdf(x) { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
+  const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; }
+function bs(S, K, T, v, put) {                         // Black-Scholes, r = 6.5%
+  if (T <= 1e-5) return {p: Math.max(put ? K - S : S - K, 0), delta: put ? (S < K ? -1 : 0) : (S > K ? 1 : 0)};
+  const r = 0.065, d1 = (Math.log(S / K) + (r + v * v / 2) * T) / (v * Math.sqrt(T)), d2 = d1 - v * Math.sqrt(T);
+  return put ? {p: K * Math.exp(-r * T) * ncdf(-d2) - S * ncdf(-d1), delta: ncdf(d1) - 1}
+             : {p: S * ncdf(d1) - K * Math.exp(-r * T) * ncdf(d2), delta: ncdf(d1)};
+}
+const strikeStep = S => S < 100 ? 1 : S < 250 ? 2.5 : S < 500 ? 5 : S < 1000 ? 10 : S < 2500 ? 20 : S < 5000 ? 50 : S < 10000 ? 100 : S < 25000 ? 250 : 500;
+const nearest = (ks, x) => ks.reduce((a, b) => Math.abs(b - x) < Math.abs(a - x) ? b : a);
+function sessions(a, b) { let n = 0; const d = new Date(a); while (d < b) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6 && !NSE_HOL.has(ymd(d))) n++; } return n; }
+
+function optionPlan(s) {
+  const O = DATA.options?.[s.sym] || {}, lot = O.lot || LOTS?.lot?.[s.sym];
+  if (!lot || !s.entry) return null;
+  const P = DATA.priors?.[s.strategy] || {}, buy = s.side === "BUY", S = s.entry, iv = O.iv || 0.30, d0 = D(s.date);
+  const long = s.section === "long";
+  let exps = Object.keys(O.exp || {}).filter(e => e >= s.date).sort();
+  if (!exps.length) exps = monthlyExpiries(d0);
+  const minDays = long ? 21 : 3;                       // long holds: skip a nearly-expired month
+  const exp = exps.find(e => (D(e) - d0) / 864e5 >= minDays) || exps[exps.length - 1];
+  const ed = D(exp), T = Math.max((ed - d0) / 864e5, 0.3) / 365;
+  let ks = (O.exp || {})[exp], est = false;
+  if (!ks || !ks.length) { est = true; const st = strikeStep(S), c = Math.round(S / st) * st; ks = []; for (let i = -20; i <= 20; i++) ks.push(+(c + i * st).toFixed(2)); }
+  const mw = Math.abs(P.med_win || 3), ml = Math.abs(P.med_loss || 3);
+  const tgt = s.target || S * (1 + (buy ? mw : -mw) / 100), stp = s.stop || S * (1 + (buy ? -ml : ml) / 100);
+  const K1 = nearest(ks, S), name = s.sym;
+  const r = s.result, today = todayIST();
+  const Snow = r && r.pnl != null ? (r.exit || S * (1 + (buy ? 1 : -1) * r.pnl / 100)) : null;
+  const base = {exp, lot, iv, est, K1};
+  if (long && buy) {                                   // bull call spread
+    let K2 = ks.find(k => k >= tgt - 1e-9) ?? ks[ks.length - 1];
+    if (K2 <= K1) K2 = ks.find(k => k > K1) ?? K1 + strikeStep(S);
+    const c1 = bs(S, K1, T, iv), c2 = bs(S, K2, T, iv), debit = c1.p - c2.p, width = K2 - K1;
+    const at = x => (Math.min(Math.max(x - K1, 0), width) - debit) * lot;
+    let now = null;
+    if (Snow && r.outcome === "open") {
+      if (today < exp) { const Tn = Math.max((ed - D(today)) / 864e5, 0.3) / 365; now = {pnl: ((bs(Snow, K1, Tn, iv).p - bs(Snow, K2, Tn, iv).p) - debit) * lot, S: Snow}; }
+      else now = {pnl: at(Snow), S: Snow, expired: true};
+    }
+    const hold = s.hold || parseInt(P.hold) || 63, cov = sessions(d0, ed);
+    return {...base, kind: "spread", K2, c1, c2, debit, width, be: K1 + debit, maxLoss: debit * lot, maxProfit: (width - debit) * lot,
+      atTarget: at(tgt), flat: at(S), tgt, delta: (c1.delta - c2.delta) * lot, hold, cov, now,
+      short: `<span class="leg b">Buy ${kfmt(K1)} CE</span> + <span class="leg s">Sell ${kfmt(K2)} CE</span>`,
+      line: `${dShort(exp)} · cost ${rs(debit * lot)} · max ${sgn((width - debit) * lot)}`};
+  }
+  // short horizon: buy one option in the stock's direction
+  const put = !buy, Te = Math.max(T - (s.section === "overnight" ? 1 : 0.05) / 365, 1e-6);
+  const o = bs(S, K1, T, iv, put), atT = (bs(tgt, K1, Te, iv, put).p - o.p) * lot, atS = (bs(stp, K1, Te, iv, put).p - o.p) * lot;
+  let now = null;
+  if (Snow) now = {pnl: (bs(Snow, K1, r.outcome === "open" ? T : Te, iv, put).p - o.p) * lot, S: Snow, closed: r.outcome !== "open"};
+  const ty = put ? "PE" : "CE";
+  return {...base, kind: put ? "put" : "call", o, ty, tgt, stp, atT, atS, maxLoss: o.p * lot, delta: o.delta * lot, now,
+    short: `<span class="leg b">Buy ${kfmt(K1)} ${ty}</span>`, line: `${dShort(exp)} · cost ${rs(o.p * lot)} · max loss ${rs(o.p * lot)}`};
+}
+
+function optionExplain(s, p) {
+  const n = esc(s.sym), E = dShort(p.exp), lotTxt = `${p.lot.toLocaleString("en-IN")} shares`;
+  const foot = `<span class="small">Estimated with Black-Scholes at ${(p.iv * 100).toFixed(0)}% volatility${p.est ? " · strikes guessed (instrument list not loaded yet)" : ""} — real prices differ. Check the bid/ask in Kite and use limit orders. 1 lot = ${lotTxt}.</span>`;
+  const nowTxt = p.now ? `<li><b>${p.now.closed ? "Result if done with options" : p.now.expired ? "At expiry" : "Now"}:</b> ≈ ${sgn(p.now.pnl)} with ${n} at ₹${fmt(p.now.S)} (estimate).</li>` : "";
+  if (p.kind === "spread") return `<div class="optx"><b>Bull call spread · expiry ${E}</b>
+    <ul><li><b>BUY ${kfmt(p.K1)} CE</b> (call) at ≈₹${fmt(p.c1.p)} — you pay ${rs(p.c1.p * p.lot)}. A call gains when ${n} rises above ₹${kfmt(p.K1)}.</li>
+    <li><b>SELL ${kfmt(p.K2)} CE</b> at ≈₹${fmt(p.c2.p)} — you receive ${rs(p.c2.p * p.lot)}. It pays for part of the call, but caps your gain at ₹${kfmt(p.K2)} (near the target).</li>
+    <li><b>Net cost ≈ ₹${fmt(p.debit)}/share = ${rs(p.maxLoss)}</b> per lot. Breakeven on ${E}: ₹${fmt(p.be)} (${pct((p.be / s.entry - 1) * 100, 1)}).</li>
+    <li><b>Max loss ${rs(p.maxLoss)}</b> if ${n} ≤ ₹${kfmt(p.K1)} on ${E}. <b>Max profit ${rs(p.maxProfit)}</b> if ≥ ₹${kfmt(p.K2)}.</li>
+    <li>At the target ₹${fmt(p.tgt)}: ${sgn(p.atTarget)}. If ${n} stays flat: ${sgn(p.flat)}.</li>
+    <li>Moves like ~${Math.round(p.delta)} shares today. Same idea in shares: ${lotTxt} ≈ ${rs(p.lot * s.entry)}.</li>
+    <li>Covers ${Math.min(p.cov, p.hold)} of the ${p.hold}-session hold — close (or roll) the options by ${E} even if the stock trade continues.</li>${nowTxt}</ul>${foot}</div>`;
+  const dir = p.kind === "put" ? "falls" : "rises", exitTxt = s.section === "overnight" ? "next day" : "same day";
+  return `<div class="optx"><b>Buy a ${p.kind} · expiry ${E}</b>
+    <ul><li><b>BUY ${kfmt(p.K1)} ${p.ty}</b> (${p.kind}) at ≈₹${fmt(p.o.p)} — you pay ${rs(p.maxLoss)} per lot. A ${p.kind} gains when ${n} ${dir}.</li>
+    <li>If ${n} reaches the target ₹${fmt(p.tgt)}: ${p.kind} ≈ ${sgn(p.atT)}.</li>
+    <li>If it hits the stop ₹${fmt(p.stp)}: ≈ ${sgn(p.atS)}.</li>
+    <li><b>Most you can lose: ${rs(p.maxLoss)}</b> (the premium) — even if the stock moves sharply against you, unlike a ${p.kind === "put" ? "short sale" : "stock trade"}.</li>
+    <li>Moves like ~${Math.abs(Math.round(p.delta))} shares. Exit the option when the stock trade exits (${exitTxt}).</li>${nowTxt}
+    <li class="small">Why not <i>sell</i> a ${p.kind === "put" ? "call" : "put"}? Selling options needs ~₹1–2 lakh margin and losses aren't capped — not for learning.</li></ul>${foot}</div>`;
+}
+
+function optionCell(s) {
+  if (s.preview) return '<span class="small">—</span>';
+  const p = optionPlan(s);
+  if (!p) return '<span class="small">No stock options</span>';
+  const x = optionExplain(s, p);
+  return `<span class="opt" tabindex="0">${p.short}<br><span class="small">${p.line}</span>${p.now ? `<br><span class="small ${p.now.pnl >= 0 ? "win" : "loss"}">${p.now.closed ? "result" : "now"} ≈ ${sgn(p.now.pnl)}</span>` : ""}<span class="tip">${x}</span></span>`;
 }
 
 function renderFindings() { $("#findings").innerHTML = FINDINGS.map(f => `<li>${f}</li>`).join(""); }

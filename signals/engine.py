@@ -662,6 +662,13 @@ def run(section, src=None, t_now=None):
     cutoff = str(d - timedelta(days=90))
     latest["signals"] = sorted([s for s in log.values() if s["status"] == "open" or s["date"] >= cutoff],
                                key=lambda s: (s["date"], s["section"], s["sym"]), reverse=True)
+    # options context (lot size, volatility, listed expiries/strikes) for the page's options column
+    try:
+        import options as opt
+        meta = opt.nfo_meta(UNIVERSE, d, _ssl_context(), latest["errors"])
+        latest["options"] = opt.options_block(latest["signals"], daily, meta, d)
+    except Exception as e:
+        latest["errors"].append(f"options: {e}"[:160])
     save_json("log.json", log)
     save_json("latest.json", latest)
     print(f"{t_now:%Y-%m-%d %H:%M} section={section} market_open={market_open_today} "
