@@ -510,6 +510,19 @@ def score(sig, src, daily, m1_cache, d_now, t_now):
     bars = daily.get(s)
     if bars is None:
         bars = daily[s] = src.daily(s)
+    # Splits/bonuses: Yahoo back-adjusts its history, our stored prices are not. If the entry no longer
+    # matches that day's (adjusted) open by a wide margin, rescale entry/stop/target once and say so.
+    ref = next((b for b in bars if b["t"].date() == sd), None)
+    if ref and ref.get("o") and not sig.get("split_adj"):
+        ratio = e / ref["o"]
+        if ratio > 1.8 or ratio < 0.55:
+            f = round(ratio) if ratio > 1 else 1 / round(1 / ratio)
+            for key in ("entry", "stop", "target"):
+                if sig.get(key):
+                    sig[key] = r2(sig[key] / f)
+            sig["split_adj"] = dict(factor=round(f, 4), on=str(d_now))
+            sig["why"] = (sig.get("why") or "") + f" · Prices adjusted ÷{f:g} for a split/bonus (Yahoo history changed on {d_now:%d %b})."
+            e = sig["entry"]
     after = [b for b in bars if b["t"].date() >= sd]
     if k in ("O1", "O2"):
         nxt = [b for b in bars if b["t"].date() > sd]
