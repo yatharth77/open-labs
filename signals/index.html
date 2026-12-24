@@ -39,6 +39,7 @@ tr.detail td{background:var(--page);font-size:13px;color:var(--ink2)}
 .sym{font-weight:600}.small{font-size:12px;color:var(--muted)}
 .buy{color:var(--good);font-weight:600}.short{color:var(--bad);font-weight:600}
 .win{color:var(--good)}.loss{color:var(--bad)}.open{color:var(--ink2)}
+.code{font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;margin-left:6px;white-space:nowrap;background:var(--ink);color:var(--surface);text-decoration:none}
 .size{font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;margin-left:4px;white-space:nowrap;border:1px solid currentColor}
 .size.L{color:var(--good)}.size.N{color:var(--ink2)}.size.S{color:#c98a00}.size.X{color:var(--bad)}
 @media (max-width:640px){table.rank .hm{display:none}table.rank .size{white-space:normal}}
@@ -290,7 +291,7 @@ function drawTable(key) {
       const tags = (s.preview ? '<span class="tag warn">preview</span>' : "") + (s.over_limit ? '<span class="tag">over daily limit</span>' : "") + (s.late ? '<span class="tag">9:16 record</span>' : "") + (s.manual ? '<span class="tag">manual</span>' : "");
       const id = key + "-" + (st.page * PAGE + i);
       return `<tr class="row" data-d="${id}">
-        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${sizeBadge(s.strategy)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
+        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
         <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}</td>
         <td class="n" data-l="Entry">₹${fmt(s.entry)}<div class="small">${esc(s.entry_note)}</div></td>
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
@@ -310,7 +311,7 @@ function drawWatch(key) {
   if (!W.length) { el.innerHTML = '<div class="empty">Nothing close to triggering.</div>'; return; }
   const page = W.slice(st.page * PAGE, (st.page + 1) * PAGE);
   el.innerHTML = `<table><thead><tr><th>Stock</th><th>Setup</th><th class="n">Price</th><th>What it still needs</th></tr></thead><tbody>` +
-    page.map(w => `<tr${w.next_open ? ' style="background:color-mix(in srgb,var(--good) 10%,transparent)"' : ""}><td class="sym">${esc(w.sym)}</td><td>${esc(DATA.priors?.[w.strategy]?.name || w.strategy)}</td><td class="n">₹${fmt(w.px)}</td><td>${esc(w.note)}</td></tr>`).join("") +
+    page.map(w => `<tr${w.next_open ? ' style="background:color-mix(in srgb,var(--good) 10%,transparent)"' : ""}><td class="sym">${esc(w.sym)}</td><td>${codeChip(w.strategy)} ${esc(DATA.priors?.[w.strategy]?.name || w.strategy)}</td><td class="n">₹${fmt(w.px)}</td><td>${esc(w.note)}</td></tr>`).join("") +
     `</tbody></table>` + pager(W.length, st.page);
   el.querySelectorAll(".pager button").forEach(b => b.onclick = () => { st.page = +b.dataset.go; drawWatch(key); });
 }
@@ -431,6 +432,15 @@ function sizeTier(code) {
   if (w < 58 || p.section === "intraday") return {k: "S", t: "Small", why: `won ${w}%${p.section === "intraday" ? "; intraday edges are thin after costs" : ""}`};
   return {k: "N", t: "Normal", why: `won ${w}% (${o}% since 2022)`};
 }
+function stratRank(code) {
+  const P = DATA.priors || {};
+  const order = Object.entries(P).filter(([k, p]) => p && p.win).sort((a, b) => b[1].win - a[1].win).map(([k]) => k);
+  const i = order.indexOf(code); return i < 0 ? null : i + 1;
+}
+function codeChip(code) {
+  if (!code) return ""; const r = stratRank(code), p = DATA.priors?.[code];
+  return `<a class="code" href="#rankcard" title="${esc((p?.name || code) + (r ? ` — rank ${r} of ${Object.keys(DATA.priors || {}).length} by win rate` : ""))}">${r ? "#" + r + " " : ""}${esc(code)}</a>`;
+}
 function sizeBadge(code) { const z = sizeTier(code); return z ? `<span class="size ${z.k}" title="${esc(z.why)}">Size: ${z.t}</span>` : ""; }
 function renderRank() {
   const P = DATA.priors || {};
@@ -438,7 +448,7 @@ function renderRank() {
   const sec = {long: "11:00 · long term", intraday: "9:20 · intraday", overnight: "15:00 · overnight"};
   $("#rank").innerHTML = `<tr><th>#</th><th>Rule</th><th class="hm">Section</th><th class="n">Won</th><th class="n hm">Since 2022</th><th class="n">Avg / trade</th><th class="hm">Hold</th><th>Size</th></tr>` +
     rows.map(([k, p], i) => { const z = sizeTier(k);
-      return `<tr><td>${i + 1}</td><td><b>${esc(p.name)}</b> <span class="small">(${k})</span></td><td class="small hm">${sec[p.section] || p.section}</td>
+      return `<tr><td>${i + 1}</td><td><span class="code" style="margin-left:0">${esc(k)}</span> <b>${esc(p.name)}</b></td><td class="small hm">${sec[p.section] || p.section}</td>
         <td class="n">${p.win}%</td><td class="n hm">${p.oos_win ?? "—"}%</td><td class="n">${p.avg >= 0 ? "+" : ""}${p.avg}%</td><td class="small hm">${esc(p.hold || p.exit || "")}</td>
         <td><span class="size ${z.k}" title="${esc(z.why)}">${z.t}</span></td></tr>`; }).join("");
 }
