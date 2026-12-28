@@ -466,7 +466,14 @@ async function refresh() {
     const t0 = Date.now();
     const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/${WF}/dispatches`,
       {method: "POST", headers: H, body: JSON.stringify({ref: "main", inputs: {section: "all"}})});
-    if (r.status !== 204) throw new Error(r.status === 401 || r.status === 403 ? "token rejected — check its permissions" : "GitHub " + r.status);
+    if (r.status !== 204) {
+      let msg = ""; try { msg = (await r.json()).message || ""; } catch (e) {}
+      const hint = r.status === 401 ? "token expired or mistyped — make a new one and paste it via ⚙"
+        : /not accessible/i.test(msg) ? "token is missing 'Actions: Read and write' or isn't for yatharth77/open-labs"
+        : r.status === 404 ? "token can't see yatharth77/open-labs — set Repository access to that repo"
+        : r.status === 403 ? "GitHub refused the token" : "GitHub " + r.status;
+      throw new Error(`${hint} (GitHub ${r.status}${msg ? ": " + msg : ""})`);
+    }
     let run = null;
     for (let i = 0; i < 60; i++) {
       await sleep(i < 3 ? 4000 : 8000);
