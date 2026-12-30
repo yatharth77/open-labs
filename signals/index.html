@@ -225,10 +225,11 @@ function sectionRows(key) {
   return rows;
 }
 // Trust score = win rate × log10(past trades + 1): a high win rate on many past trades ranks first;
-// 60% on 100 trades (120) beats 75% on 4 trades (52). Midcaps use their large-cap rate at half weight.
+// 60% on 100 trades (120) beats 75% on 4 trades (52). Stocks with no own history (and midcaps) count as 1 past trade.
 function trustScore(s) {
-  const n = s.prob_n || 0, p = s.prob || 0;
-  return Math.round(p * Math.log10(n + 1) * (s.mid ? 0.5 : 1));
+  // no own history on this stock (all-stock figures shown) or midcap: counts as 1 past trade
+  const n = (s.prob_src === "all stocks" || s.mid) ? 1 : (s.prob_n || 0), p = s.prob || 0;
+  return Math.round(p * Math.log10(n + 1));
 }
 
 function resultCell(s) {
