@@ -92,7 +92,7 @@ dialog ol{font-size:13px;color:var(--ink2);padding-left:18px}
  <div class="tiles" id="tiles"></div>
  <section class="card" id="rankcard">
   <h2>Which rules to trust (ranked by backtest win rate)</h2>
-  <p class="secnote">How much to size each call, from 10 years of backtests and the 2022–26 check. <b>Larger</b> ≈ up to 2× your normal size · <b>Normal</b> = 1× · <b>Small</b> ≈ ½× · <b>Paper only</b> = don't trade with money yet. The same badge appears on every call below.</p>
+  <p class="secnote">How much to size each call, from 10 years of backtests and the 2022–26 check. <b>Larger</b> ≈ up to 2× your normal size · <b>Normal</b> = 1× · <b>Small</b> ≈ ½× · <b>Paper only</b> = don't trade with money yet. The same badge appears on every call below. Calls in <b>midcap</b> stocks (NIFTY Midcap 150, scanned since 30 Dec) are always Paper only, because every win rate here comes from the 111 large caps.</p>
   <div style="overflow-x:auto"><table class="rank" id="rank"></table></div>
  </section>
  <div id="sections"></div>
@@ -291,12 +291,12 @@ function drawTable(key) {
       const tags = (s.preview ? '<span class="tag warn">preview</span>' : "") + (s.over_limit ? '<span class="tag">over daily limit</span>' : "") + (s.late ? '<span class="tag">9:16 record</span>' : "") + (s.manual ? '<span class="tag">manual</span>' : "");
       const id = key + "-" + (st.page * PAGE + i);
       return `<tr class="row" data-d="${id}">
-        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
+        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
         <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}</td>
         <td class="n" data-l="Entry">₹${fmt(s.entry)}<div class="small">${esc(s.entry_note)}</div></td>
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
-        <td class="n" data-l="Probability"><b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div></td>
+        <td class="n" data-l="Probability">${s.mid ? `<b>untested</b><div class="small">large caps: ${s.prob}%</div>` : `<b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div>`}</td>
         <td class="c-opt" data-l="Options (tap row for details)">${optionCell(s)}</td>
         <td class="c-res" data-l="Result">${resultCell(s)}</td></tr>
         <tr class="detail" id="${id}" hidden><td colspan="8">${esc(s.why)}<br><b>Exit:</b> ${esc(s.exit_note)}${s.prob_oos ? ` · 2022–26 win rate ${s.prob_oos}%` : ""}${(() => { const p = !s.preview && optionPlan(s); return p ? `<div class="optdetail"><b>Options version (learning):</b> ${optionExplain(s, p)}</div>` : ""; })()}</td></tr>`;
@@ -311,7 +311,7 @@ function drawWatch(key) {
   if (!W.length) { el.innerHTML = '<div class="empty">Nothing close to triggering.</div>'; return; }
   const page = W.slice(st.page * PAGE, (st.page + 1) * PAGE);
   el.innerHTML = `<table><thead><tr><th>Stock</th><th>Setup</th><th class="n">Price</th><th>What it still needs</th></tr></thead><tbody>` +
-    page.map(w => `<tr${w.next_open ? ' style="background:color-mix(in srgb,var(--good) 10%,transparent)"' : ""}><td class="sym">${esc(w.sym)}</td><td>${codeChip(w.strategy)} ${esc(DATA.priors?.[w.strategy]?.name || w.strategy)}</td><td class="n">₹${fmt(w.px)}</td><td>${esc(w.note)}</td></tr>`).join("") +
+    page.map(w => `<tr${w.next_open ? ' style="background:color-mix(in srgb,var(--good) 10%,transparent)"' : ""}><td class="sym">${esc(w.sym)}${w.mid ? ' <span class="tag">midcap</span>' : ""}</td><td>${codeChip(w.strategy)} ${esc(DATA.priors?.[w.strategy]?.name || w.strategy)}</td><td class="n">₹${fmt(w.px)}</td><td>${esc(w.note)}</td></tr>`).join("") +
     `</tbody></table>` + pager(W.length, st.page);
   el.querySelectorAll(".pager button").forEach(b => b.onclick = () => { st.page = +b.dataset.go; drawWatch(key); });
 }
@@ -441,7 +441,8 @@ function codeChip(code) {
   if (!code) return ""; const r = stratRank(code), p = DATA.priors?.[code];
   return `<a class="code" href="#rankcard" title="${esc((p?.name || code) + (r ? ` — rank ${r} of ${Object.keys(DATA.priors || {}).length} by win rate` : ""))}">${r ? "#" + r + " " : ""}${esc(code)}</a>`;
 }
-function sizeBadge(code) { const z = sizeTier(code); return z ? `<span class="size ${z.k}" title="${esc(z.why)}">Size: ${z.t}</span>` : ""; }
+function sizeBadge(code, mid) {
+  if (mid) return `<span class="size X" title="Midcap: the rules were backtested on the 111 large caps only. Paper-trade until it has a record.">Size: Paper only</span><span class="tag">midcap</span>`; const z = sizeTier(code); return z ? `<span class="size ${z.k}" title="${esc(z.why)}">Size: ${z.t}</span>` : ""; }
 function renderRank() {
   const P = DATA.priors || {};
   const rows = Object.entries(P).filter(([k, p]) => p && p.win).sort((a, b) => b[1].win - a[1].win);

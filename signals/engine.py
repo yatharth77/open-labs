@@ -46,6 +46,47 @@ UNIVERSE = ("ABB,ADANIENSOL,ADANIENT,ADANIGREEN,ADANIPORTS,ADANIPOWER,AMBUJACEM,
             "PIDILITIND,PNB,POWERGRID,RECLTD,RELIANCE,SBILIFE,SBIN,SHREECEM,SHRIRAMFIN,SIEMENS,SOLARINDS,"
             "SUNPHARMA,TATACONSUM,TATAPOWER,TATASTEEL,TCS,TECHM,TITAN,TMPV,TORNTPHARM,TRENT,TVSMOTOR,"
             "ULTRACEMCO,UNIONBANK,UNITDSPR,VBL,VEDL,WIPRO,ZYDUSLIFE").split(",")
+CORE = list(UNIVERSE)                      # the 111 large caps every backtest was run on
+STATE_DIR = os.path.expanduser("~/.openlabs-signals")
+MID_URLS = ("https://nsearchives.nseindia.com/content/indices/ind_niftymidcap150list.csv",
+            "https://www.niftyindices.com/IndexConstituent/ind_niftymidcap150list.csv")
+
+
+def load_midcaps():
+    """NIFTY Midcap 150 symbols: NSE's list, refreshed weekly into ~/.openlabs-signals; repo fallback."""
+    import csv, io
+    cache = os.path.join(STATE_DIR, "midcap150.json")
+    try:
+        c = json.load(open(cache))
+        if time.time() - c["ts"] < 7 * 86400 and len(c["symbols"]) >= 100:
+            return c["symbols"]
+    except Exception:
+        pass
+    for url in MID_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20, context=_ssl_context()) as r:
+                rows = list(csv.DictReader(io.StringIO(r.read().decode("utf-8", "replace"))))
+            syms = [x.get("Symbol", "").strip() for x in rows if x.get("Symbol", "").strip()]
+            if len(syms) >= 100:
+                os.makedirs(STATE_DIR, exist_ok=True)
+                json.dump({"ts": time.time(), "symbols": syms, "source": url}, open(cache, "w"))
+                return syms
+        except Exception:
+            continue
+    try:
+        return json.load(open(os.path.join(HERE, "data", "midcap150_fallback.json")))["symbols"]
+    except Exception:
+        return []
+
+
+def _bad_symbols():
+    try:
+        return set(json.load(open(os.path.join(STATE_DIR, "bad_symbols.json"))))
+    except Exception:
+        return set()
+
+
 NIFTY = "^NSEI"
 MAX_GF_PER_DAY = 3
 OVERNIGHT_COST = 0.25  # % round trip, delivery
@@ -68,6 +109,11 @@ def _ssl_context():
             ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
         _SSL = ctx
     return _SSL
+
+
+MIDCAP = [s for s in load_midcaps() if s not in CORE and s not in _bad_symbols()]
+MID_SET = set(MIDCAP)
+UNIVERSE = CORE + MIDCAP                   # midcap calls are tagged and sized "Paper only" (not backtested)
 
 
 class Yahoo:
@@ -99,8 +145,20 @@ class Yahoo:
                 return bars
             except Exception as e:  # network, 429, bad symbol
                 last = e
+                if getattr(e, "code", None) == 404:       # Yahoo doesn't know this symbol: no point retrying
+                    if sym in MID_SET:
+                        try:
+                            bad = _bad_symbols() | {sym}
+                            os.makedirs(STATE_DIR, exist_ok=True)
+                            json.dump(sorted(bad), open(os.path.join(STATE_DIR, "bad_symbols.json"), "w"))
+                        except Exception:
+                            pass
+                    break
                 time.sleep(1.5 * (attempt + 1))
-        self.errors.append(f"{sym} {interval}: {last}")
+        if sym in MID_SET:
+            self.mid_errors = getattr(self, "mid_errors", 0) + 1
+        else:
+            self.errors.append(f"{sym} {interval}: {last}")
         return []
 
     def daily(self, sym):
@@ -186,7 +244,17 @@ def load_json(name, default):
     return default
 
 
+def _tag_mid(obj):
+    if isinstance(obj, dict) and "sections" in obj:
+        for sec in obj["sections"].values():
+            for w in sec.get("watch", []) or []:
+                if w.get("sym") in MID_SET:
+                    w["mid"] = True
+
+
 def save_json(name, obj):
+    if name == "latest.json":
+        _tag_mid(obj)
     os.makedirs(DATA, exist_ok=True)
     tmp = os.path.join(DATA, name + ".tmp")
     json.dump(obj, open(tmp, "w"), separators=(",", ":"), default=str)
@@ -202,6 +270,9 @@ def make_signal(strategy, sym, d, side, entry, stop, target, why, entry_note, ex
              status="open", result=None, created=now_ist().isoformat(timespec="seconds"))
     if extra:
         s.update(extra)
+    if sym in MID_SET:
+        s["mid"] = True
+        s["why"] += " · Midcap: these rules were backtested on large caps only, so paper-trade this one."
     return s
 
 
@@ -254,8 +325,11 @@ def scan_intraday(src, d, daily, nifty_daily):
         if abs(mv) >= 3:
             fades.append(dict(sym=s, move=mv, open=op, c0=c0, entry=(tb[1]["o"] if len(tb) > 1 else c0)))
     sigs = []
-    rows.sort(key=lambda r: -r["gap"])
-    for i, r in enumerate(rows):
+    rows.sort(key=lambda r: (r["sym"] in MID_SET, -r["gap"]))   # large caps first; midcaps ranked separately
+    rank = {"core": 0, "mid": 0}
+    for r in rows:
+        grp = "mid" if r["sym"] in MID_SET else "core"
+        i = rank[grp]; rank[grp] += 1
         e = r["px"]
         sig = make_signal("GF", r["sym"], d, "SHORT", e, tick(e * 1.015),
                           tick(e * (1 - PRIORS["GF"]["med_win"] / 100)),
@@ -264,6 +338,7 @@ def scan_intraday(src, d, daily, nifty_daily):
                           "Short at the 9:20 price", "Cover at 10:20 (or stop)",
                           dict(rank=i + 1, over_limit=i >= MAX_GF_PER_DAY, exit_due=f"{d} 10:20"))
         sigs.append(sig)
+    fades = [x for x in fades if x.get("sym") not in MID_SET]   # first-minute fades: large caps only
     if fades:
         f = max(fades, key=lambda x: abs(x["move"]))  # one trade a day: the largest spike
         code = "OFL" if f["move"] < 0 else "OFS"
