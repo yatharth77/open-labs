@@ -6,6 +6,7 @@ GitHub's servers). launchd starts this every minute; it decides what is due:
   09:21+  intraday scan (once a day)       11:00+  long-term scan
   15:00+  overnight scan                   15:46+  scoring run
   any time: a Refresh request from the dashboard (signals/data/refresh_request.json)
+  weekends: fill missing days of minute data (Yahoo keeps ~30 days), then rebuild the per-stock profiles
 
 Each run commits signals/data and pushes, so the dashboard on GitHub Pages updates.
 Logs: ~/.openlabs-signals/agent.log
@@ -23,6 +24,8 @@ STATE = os.path.expanduser("~/.openlabs-signals")
 os.makedirs(STATE, exist_ok=True)
 LOG = os.path.join(STATE, "agent.log")
 PY = sys.executable
+# bump to re-run the one-time backfill (2: recover 1-11 Dec 2026 before Yahoo drops them)
+BF_FLAG = "backfilled-2"
 GIT = "/usr/bin/git" if os.path.exists("/usr/bin/git") else "git"
 
 # flag, command, earliest, latest (HHMM, IST). Commands: engine sections, "collect", "recent".
@@ -85,6 +88,8 @@ def run(cmd):
         args, paths = [os.path.join(REPO, "signals", "collect.py")], ["nifty-data-live"]
     elif cmd == "backfill":
         args, paths = [os.path.join(REPO, "signals", "collect.py"), "--backfill"], ["nifty-data-live"]
+    elif cmd == "profiles":
+        args, paths = [os.path.join(REPO, "signals", "profiles.py")], ["signals/stock_profiles.json"]
     elif cmd == "recent":
         args, paths = [os.path.join(REPO, "signals", "recent.py")], ["signals/data"]
     else:
@@ -135,13 +140,19 @@ def main():
                     if run(cmd):
                         open(flag, "w").close()
         # one-time backfill of the last ~30 days of minute data, then a recent-performance check
-        if not os.path.exists(os.path.join(STATE, "backfilled")) and (not weekday or hm >= 1555 or hm < 900):
+        if not os.path.exists(os.path.join(STATE, BF_FLAG)) and (not weekday or hm >= 1555 or hm < 900):
             if run("backfill"):
-                open(os.path.join(STATE, "backfilled"), "w").close()
+                open(os.path.join(STATE, BF_FLAG), "w").close()
                 run("recent")
+        # weekly (Sat/Sun): fill gaps in the saved minute data, then rebuild each stock's own record
+        wk_flag = os.path.join(STATE, f"profiles-{now:%G-W%V}")
+        if not weekday and os.path.exists(os.path.join(STATE, BF_FLAG)) and not os.path.exists(wk_flag):
+            run("backfill")
+            if run("profiles"):
+                open(wk_flag, "w").close()
         # monthly recent-performance check (first run of each month, after the close)
         month_flag = os.path.join(STATE, f"recent-{now:%Y-%m}")
-        if os.path.exists(os.path.join(STATE, "backfilled")) and not os.path.exists(month_flag) \
+        if os.path.exists(os.path.join(STATE, BF_FLAG)) and not os.path.exists(month_flag) \
                 and (not weekday or hm >= 1610 or hm < 900):
             if run("recent"):
                 open(month_flag, "w").close()

@@ -19,7 +19,11 @@ It only scans and reports - it never places orders.
 from __future__ import annotations
 
 import argparse
+import csv
+import glob
+import gzip
 import json
+from collections import Counter
 import math
 import os
 import statistics as st
@@ -45,9 +49,51 @@ GF_EXIT_DEFAULT = (PROFILES.get("GF_pool") or {}).get("exit", "10:20")
 GF_EXIT_IDX = {"10:20": 64, "11:20": 124, "12:20": 184, "13:20": 244, "14:20": 304, "15:15": 359}
 
 
+_LIVE = None
+
+
+def set_live(log):
+    """Finished board calls by (rule, stock) -> [(date, pnl%)]; added to the stock's own record."""
+    global _LIVE
+    d = {}
+    for x in (log.values() if isinstance(log, dict) else log):
+        r = x.get("result") or {}
+        if (x.get("status") == "closed" and not x.get("void") and not x.get("mid")
+                and r.get("outcome") in ("win", "loss") and r.get("pnl") is not None):
+            d.setdefault((x["strategy"], x["sym"]), []).append((x["date"], float(r["pnl"])))
+    _LIVE = d
+
+
 def own(strategy, sym):
-    """This stock's own record on this rule (blended), or None if it never set up in 2015-26."""
-    return (PROFILES.get("rules", {}).get(strategy) or {}).get(sym)
+    """This stock's own record on this rule: history (stock_profiles.json, rebuilt weekly by profiles.py) plus the
+    board's finished calls since that data ends, blended toward the all-stock figure for small samples.
+    None if the stock has neither."""
+    if _LIVE is None:
+        try:
+            set_live(json.load(open(os.path.join(DATA, "log.json"))))
+        except Exception:
+            set_live({})
+    h = (PROFILES.get("rules", {}).get(strategy) or {}).get(sym)
+    end = (PROFILES.get("data_end") or {}).get(strategy, "2026-04-08")
+    live = [p for dt, p in _LIVE.get((strategy, sym), []) if dt > end]
+    if not live:
+        return h
+    pool = (PROFILES.get("pool") or {}).get(strategy) or {"win": PRIORS[strategy]["win"], "avg": PRIORS[strategy]["avg"]}
+    n0 = h["n"] if h else 0
+    nl = len(live)
+    n = n0 + nl
+    ow = ((h["own_win"] * n0 if h else 0) + 100 * sum(p > 0 for p in live)) / n
+    oa = ((h["own_avg"] * n0 if h else 0) + sum(live)) / n
+    pw = float(h.get("pool_win", pool["win"])) if h else float(pool["win"])
+    pa = float(h.get("pool_avg", pool["avg"])) if h else float(pool["avg"])
+    k = (PROFILES.get("K") or {}).get("GF" if strategy == "GF" else "other", 15 if strategy == "GF" else 10)
+    w = n / (n + k)
+    o = dict(h or {})
+    o.update(n=n, n_live=nl, own_win=round(ow, 1), own_avg=round(oa, 2),
+             win=round(w * ow + (1 - w) * pw, 1), avg=round(w * oa + (1 - w) * pa, 2))
+    if strategy == "GF" and "exit" not in o:
+        o.update(exit=GF_EXIT_DEFAULT, exit_idx=GF_EXIT_IDX[GF_EXIT_DEFAULT], target_pct=float(PRIORS["GF"]["med_win"]))
+    return o
 
 UNIVERSE = ("ABB,ADANIENSOL,ADANIENT,ADANIGREEN,ADANIPORTS,ADANIPOWER,AMBUJACEM,APOLLOHOSP,ASIANPAINT,ATGL,"
             "AXISBANK,BAJAJ-AUTO,BAJAJFINSV,BAJAJHFL,BAJAJHLDNG,BAJFINANCE,BANKBARODA,BEL,BHARTIARTL,BHEL,"
@@ -273,13 +319,14 @@ def _tag_own(sigs):
     """Attach each stock's own record (stock_profiles.json) to every call, old or new, so the board always shows
     the stock's own probability rather than the all-stock count. Old calls keep their original exit/result."""
     for x in sigs:
-        if not isinstance(x, dict) or "strategy" not in x or x.get("mid") or x.get("prob_src") == "this stock":
-            continue
+        if not isinstance(x, dict) or "strategy" not in x or x.get("mid") \
+                or (x.get("prob_src") == "this stock" and x.get("status") == "closed"):
+            continue   # finished calls keep the record they were judged on; open ones follow the latest
         x.setdefault("prob_pool", x.get("prob"))
         o = own(x["strategy"], x["sym"])
         if o:
             x.update(prob=o["win"], prob_n=o["n"], prob_src="this stock",
-                     own={k: o[k] for k in ("n", "own_win", "own_avg", "win", "avg", "exit", "target_pct") if k in o})
+                     own={k: o[k] for k in ("n", "n_live", "own_win", "own_avg", "win", "avg", "exit", "target_pct") if k in o})
         else:
             x["prob_src"] = "all stocks"
 
@@ -289,6 +336,7 @@ def save_json(name, obj):
         _tag_mid(obj)
         _tag_own(obj.get("signals") or [])
     elif name == "log.json" and isinstance(obj, dict):
+        set_live(obj)
         _tag_own(obj.values())
     os.makedirs(DATA, exist_ok=True)
     tmp = os.path.join(DATA, name + ".tmp")
@@ -306,13 +354,48 @@ def make_signal(strategy, sym, d, side, entry, stop, target, why, entry_note, ex
     o = own(strategy, sym)
     if o and sym not in MID_SET:
         s.update(prob=o["win"], prob_n=o["n"], prob_src="this stock", own=o if strategy != "GF" else
-                 {k: o[k] for k in ("n", "own_win", "own_avg", "win", "avg", "exit", "target_pct")})
+                 {k: o[k] for k in ("n", "n_live", "own_win", "own_avg", "win", "avg", "exit", "target_pct") if k in o})
     if extra:
         s.update(extra)
     if sym in MID_SET:
         s["mid"] = True
         s["why"] += " · Midcap: these rules were backtested on large caps only, so paper-trade this one."
     return s
+
+
+# --------------------------------------------------------------------------- data checks
+def last_session(daily, d):
+    """The real previous session = the most common last completed daily date across all stocks.
+    Yahoo's daily candles sometimes lag for single stocks (seen: GODREJCP 26 Nov, TORNTPHARM 15 Dec,
+    NESTLEIND/BRITANNIA 17 Dec), which made a flat open look like a big gap."""
+    c = Counter()
+    for v in daily.values():
+        done, _ = split_daily(v or [], d, False)
+        if done:
+            c[done[-1]["t"].date()] += 1
+    return c.most_common(1)[0][0] if c else None
+
+
+_OPEN_VOL = None
+
+
+def open_vol_files():
+    """{sym: {date: 9:16-9:19 volume}} from the minute files the Mac saves daily (last 30 sessions)."""
+    global _OPEN_VOL
+    if _OPEN_VOL is None:
+        _OPEN_VOL = {}
+        root = os.path.join(os.path.dirname(HERE), "nifty-data-live")
+        for p in sorted(glob.glob(os.path.join(root, "*", "*", "*.csv.gz")))[-30:]:
+            try:
+                dd = date.fromisoformat(os.path.basename(p)[:10])
+                with gzip.open(p, "rt") as f:
+                    for r in csv.DictReader(f):
+                        if "09:16" <= r["date"][11:16] <= "09:19":
+                            v = _OPEN_VOL.setdefault(r["sym"], {})
+                            v[dd] = v.get(dd, 0.0) + float(r["volume"] or 0)
+            except Exception as e:
+                print(f"  minute file unreadable {p}: {e}")
+    return _OPEN_VOL
 
 
 # --------------------------------------------------------------------------- 9:20 intraday
@@ -323,12 +406,22 @@ def scan_intraday(src, d, daily, nifty_daily):
     wk = fetch_all(src.m1_week if hasattr(src, "m1_week") else src.m1, UNIVERSE)
     m1 = {k: today_bars(v or [], d) for k, v in wk.items()}
     rows, watch, fades = [], [], []
+    ls = last_session(daily, d)
+    ovf = open_vol_files()
     for s in UNIVERSE:
         db = daily.get(s) or []
         done, _ = split_daily(db, d, False)
         if not done:
             continue
-        pc = done[-1]["c"]
+        # previous close = last 1-minute bar of the previous session (as in the backtest); the daily candle
+        # is only a fallback, and only if it is from the real previous session
+        prev = [b for b in (wk.get(s) or []) if b["t"].date() < d]
+        if prev and (ls is None or prev[-1]["t"].date() == ls):
+            pc = prev[-1]["c"]
+        elif ls is None or done[-1]["t"].date() == ls:
+            pc = done[-1]["c"]
+        else:
+            continue  # no trustworthy previous close for this stock today
         tb = today_bars(m1.get(s) or [], d)
         first = [b for b in tb if minute_idx(b["t"]) <= 4]
         if not first or minute_idx(first[0]["t"]) != 0:
@@ -336,10 +429,14 @@ def scan_intraday(src, d, daily, nifty_daily):
         op = first[0]["o"]
         px = first[-1]["c"]  # 9:19 close = 9:20 price
         # opening 5-minute volume vs 20-session norm, measured on 5-min bars (consistent today vs history)
-        fv = {}
+        fv = dict(ovf.get(s) or {})   # saved sessions (up to 30) + Yahoo's last ~5 days
+        for k in [k for k in fv if k >= d]:
+            del fv[k]
+        yv = {}
         for b in wk.get(s) or []:
             if 1 <= minute_idx(b["t"]) <= 4:
-                fv[b["t"].date()] = fv.get(b["t"].date(), 0) + b["v"]
+                yv[b["t"].date()] = yv.get(b["t"].date(), 0) + b["v"]
+        fv.update(yv)   # Yahoo's figure wins for days in both
         hist = [fv[k] for k in sorted(fv) if k < d][-20:]
         base = mean(hist) if len(hist) >= 3 else float("nan")
         rv = fv.get(d, float("nan")) / base if base and not math.isnan(base) else float("nan")
@@ -540,11 +637,14 @@ def scan_overnight(src, d, daily, nifty_daily, m1=None):
         return [], [], None
     nret = (ntb[-1]["c"] / nd[-1]["c"] - 1) * 100
     sigs, watch = [], []
+    ls = last_session(daily, d)
     for s in UNIVERSE:
         done, _ = split_daily(daily.get(s) or [], d, False)
         tb = today_bars(m1.get(s) or [], d)
         if len(done) < 210 or not tb:
             continue
+        if ls and done[-1]["t"].date() != ls:
+            continue  # this stock's daily candles lag (yesterday's close missing): today's move can't be measured
         pc = done[-1]["c"]; px = tb[-1]["c"]
         r = (px / pc - 1) * 100
         frac = vol_frac(tb[-1]["t"])
@@ -691,7 +791,8 @@ def accuracy(log):
     out = {}
     for sec in ("intraday", "long", "overnight"):
         cl = [s for s in log.values() if s["section"] == sec and s["status"] == "closed"
-              and s.get("result") and s["result"].get("pnl") is not None and not s.get("over_limit") and not s.get("late")]
+              and s.get("result") and s["result"].get("pnl") is not None and not s.get("over_limit") and not s.get("late")
+              and not s.get("void")]
         opn = [s for s in log.values() if s["section"] == sec and s["status"] == "open"]
         if cl:
             wins = sum(1 for s in cl if s["result"]["pnl"] > 0)

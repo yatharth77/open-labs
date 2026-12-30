@@ -237,6 +237,7 @@ function resultCell(s) {
   if (s.preview) return '<span class="open">Preview — logged at 15:00 if it still qualifies</span>';
   if (!r) return '<span class="open">Pending</span>';
   if (r.outcome === "unscored") return '<span class="small">Not scored (no data)</span>';
+  if (s.void) return `<span class="small" title="${esc(s.void)}"><b>Void</b> (data error) ${pct(r.pnl)} — ${esc(s.void)}</span>`;
   if (r.outcome === "open") return `<span class="open">${pct(r.pnl)}</span> <span class="small">${esc(r.note)}</span>`;
   const cls = r.pnl > 0 ? "win" : "loss";
   return `<span class="${cls}">${r.pnl > 0 ? "✓" : "✗"} ${pct(r.pnl)}</span> <span class="small">${esc(r.note)}</span>`;
@@ -305,7 +306,7 @@ function drawTable(key) {
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
         <td class="n" data-l="Probability">${s.mid ? `<b>untested</b><div class="small">large caps: ${s.prob}%</div>` : (s.prob_src === "this stock"
-          ? `<b title="${esc(`This stock's own record: ${s.own.n} past signals, ${s.own.own_win}% won (avg ${s.own.own_avg}%). Blended toward the all-stock rate because the sample is small.`)}">${s.prob}%</b><div class="small">this stock · ${s.prob_n} past<br>all stocks ${s.prob_pool}%<br><span title="Trust score = win rate × log10(past trades + 1). Calls are sorted by it.">score ${trustScore(s)}</span></div>`
+          ? `<b title="${esc(`This stock's own record: ${s.own.n} past signals${s.own.n_live ? ` (incl. ${s.own.n_live} finished board call${s.own.n_live > 1 ? "s" : ""})` : ""}, ${s.own.own_win}% won (avg ${s.own.own_avg}%). Blended toward the all-stock rate because the sample is small.`)}">${s.prob}%</b><div class="small">this stock · ${s.prob_n} past<br>all stocks ${s.prob_pool}%<br><span title="Trust score = win rate × log10(past trades + 1). Calls are sorted by it.">score ${trustScore(s)}</span></div>`
           : s.prob_src ? `<b>${s.prob}%</b><div class="small">all stocks · no history on this stock<br>score ${trustScore(s)}</div>`
           : `<b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div>`)}</td>
         <td class="c-opt" data-l="Options (tap row for details)">${optionCell(s)}</td>
