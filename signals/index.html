@@ -220,8 +220,15 @@ function sectionRows(key) {
   const f = state[key]?.filter || "now";
   if (f === "now") rows = rows.filter(s => s.date === today || s.status === "open" || s.preview);
   if (f === "past") rows = rows.filter(s => s.status === "closed");
-  rows.sort((a, b) => (b.date.localeCompare(a.date)) || ((a.over_limit ? 1 : 0) - (b.over_limit ? 1 : 0)) || ((a.rank || 0) - (b.rank || 0)));
+  if (f === "past") rows.sort((a, b) => (b.date.localeCompare(a.date)) || (trustScore(b) - trustScore(a)));
+  else rows.sort((a, b) => ((a.over_limit ? 1 : 0) - (b.over_limit ? 1 : 0)) || (trustScore(b) - trustScore(a)) || b.date.localeCompare(a.date));
   return rows;
+}
+// Trust score = win rate × log10(past trades + 1): a high win rate on many past trades ranks first;
+// 60% on 100 trades (120) beats 75% on 4 trades (52). Midcaps use their large-cap rate at half weight.
+function trustScore(s) {
+  const n = s.prob_n || 0, p = s.prob || 0;
+  return Math.round(p * Math.log10(n + 1) * (s.mid ? 0.5 : 1));
 }
 
 function resultCell(s) {
@@ -297,8 +304,8 @@ function drawTable(key) {
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
         <td class="n" data-l="Probability">${s.mid ? `<b>untested</b><div class="small">large caps: ${s.prob}%</div>` : (s.prob_src === "this stock"
-          ? `<b title="${esc(`This stock's own record: ${s.own.n} past signals, ${s.own.own_win}% won (avg ${s.own.own_avg}%). Blended toward the all-stock rate because the sample is small.`)}">${s.prob}%</b><div class="small">this stock · ${s.prob_n} past<br>all stocks ${s.prob_pool}%</div>`
-          : s.prob_src ? `<b>${s.prob}%</b><div class="small">all stocks · no history on this stock</div>`
+          ? `<b title="${esc(`This stock's own record: ${s.own.n} past signals, ${s.own.own_win}% won (avg ${s.own.own_avg}%). Blended toward the all-stock rate because the sample is small.`)}">${s.prob}%</b><div class="small">this stock · ${s.prob_n} past<br>all stocks ${s.prob_pool}%<br><span title="Trust score = win rate × log10(past trades + 1). Calls are sorted by it.">score ${trustScore(s)}</span></div>`
+          : s.prob_src ? `<b>${s.prob}%</b><div class="small">all stocks · no history on this stock<br>score ${trustScore(s)}</div>`
           : `<b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div>`)}</td>
         <td class="c-opt" data-l="Options (tap row for details)">${optionCell(s)}</td>
         <td class="c-res" data-l="Result">${resultCell(s)}</td></tr>
