@@ -40,6 +40,7 @@ tr.detail td{background:var(--page);font-size:13px;color:var(--ink2)}
 .buy{color:var(--good);font-weight:600}.short{color:var(--bad);font-weight:600}
 .win{color:var(--good)}.loss{color:var(--bad)}.open{color:var(--ink2)}
 .code{font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;margin-left:6px;white-space:nowrap;background:var(--ink);color:var(--surface);text-decoration:none}
+.score{display:inline-block;font-size:12px;font-weight:700;padding:1px 7px;border-radius:10px;margin-right:6px;white-space:nowrap;background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--ink);font-variant-numeric:tabular-nums}
 .size{font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;margin-left:4px;white-space:nowrap;border:1px solid currentColor}
 .size.L{color:var(--good)}.size.N{color:var(--ink2)}.size.S{color:#c98a00}.size.X{color:var(--bad)}
 @media (max-width:640px){table.rank .hm{display:none}table.rank .size{white-space:normal}}
@@ -300,7 +301,7 @@ function drawTable(key) {
       const tags = (s.preview ? '<span class="tag warn">preview</span>' : "") + (s.over_limit ? '<span class="tag">over daily limit</span>' : "") + (s.late ? '<span class="tag">9:16 record</span>' : "") + (s.manual ? '<span class="tag">manual</span>' : "");
       const id = key + "-" + (st.page * PAGE + i);
       return `<tr class="row" data-d="${id}">
-        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid, s.own)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
+        <td class="c-sym" data-l="Stock"><span class="score" title="Score = win rate × log10(past trades + 1). ${(st.filter || "now") === "past" ? "Past calls are listed newest first." : "Calls are sorted by this, highest first."}">#${st.page * PAGE + i + 1} · Score ${trustScore(s)}</span><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid, s.own)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
         <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}</td>
         <td class="n" data-l="Entry">₹${fmt(s.entry)}<div class="small">${esc(s.entry_note)}</div></td>
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
