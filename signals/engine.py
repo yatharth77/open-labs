@@ -269,9 +269,27 @@ def _tag_mid(obj):
                     w["mid"] = True
 
 
+def _tag_own(sigs):
+    """Attach each stock's own record (stock_profiles.json) to every call, old or new, so the board always shows
+    the stock's own probability rather than the all-stock count. Old calls keep their original exit/result."""
+    for x in sigs:
+        if not isinstance(x, dict) or "strategy" not in x or x.get("mid") or x.get("prob_src") == "this stock":
+            continue
+        x.setdefault("prob_pool", x.get("prob"))
+        o = own(x["strategy"], x["sym"])
+        if o:
+            x.update(prob=o["win"], prob_n=o["n"], prob_src="this stock",
+                     own={k: o[k] for k in ("n", "own_win", "own_avg", "win", "avg", "exit", "target_pct") if k in o})
+        else:
+            x["prob_src"] = "all stocks"
+
+
 def save_json(name, obj):
     if name == "latest.json":
         _tag_mid(obj)
+        _tag_own(obj.get("signals") or [])
+    elif name == "log.json" and isinstance(obj, dict):
+        _tag_own(obj.values())
     os.makedirs(DATA, exist_ok=True)
     tmp = os.path.join(DATA, name + ".tmp")
     json.dump(obj, open(tmp, "w"), separators=(",", ":"), default=str)
