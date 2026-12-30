@@ -35,6 +35,19 @@ DATA = os.path.join(HERE, "data")
 IST = timezone(timedelta(hours=5, minutes=30))
 PRIORS = json.load(open(os.path.join(HERE, "priors.json")))
 VOL_PROFILE = PRIORS.pop("_volume_profile")  # cumulative share of day volume by minute (0 = 9:15)
+# Per-stock profiles (research/stock_profiles.py): every signal's probability, and the 9:20 short's cover time and
+# target, come from that stock's OWN past signals, blended toward the all-stock figure when it has few of them.
+try:
+    PROFILES = json.load(open(os.path.join(HERE, "stock_profiles.json")))
+except Exception:
+    PROFILES = {"rules": {}}
+GF_EXIT_DEFAULT = (PROFILES.get("GF_pool") or {}).get("exit", "10:20")
+GF_EXIT_IDX = {"10:20": 64, "11:20": 124, "12:20": 184, "13:20": 244, "14:20": 304, "15:15": 359}
+
+
+def own(strategy, sym):
+    """This stock's own record on this rule (blended), or None if it never set up in 2015-26."""
+    return (PROFILES.get("rules", {}).get(strategy) or {}).get(sym)
 
 UNIVERSE = ("ABB,ADANIENSOL,ADANIENT,ADANIGREEN,ADANIPORTS,ADANIPOWER,AMBUJACEM,APOLLOHOSP,ASIANPAINT,ATGL,"
             "AXISBANK,BAJAJ-AUTO,BAJAJFINSV,BAJAJHFL,BAJAJHLDNG,BAJFINANCE,BANKBARODA,BEL,BHARTIARTL,BHEL,"
@@ -212,10 +225,14 @@ def stock_hist(strategy, sym):
 
 
 def prob_note(strategy, sym):
-    h = stock_hist(strategy, sym)
-    if not h:
-        return "No past signals on this stock."
-    return f"This stock: {h[0]} past signal{'s' if h[0] != 1 else ''}, {h[1]:.0f}% won, avg {h[2]:+.1f}%."
+    o = own(strategy, sym)
+    if not o:
+        return "No past signals on this stock, so the all-stock figures are shown."
+    t = (f"This stock's own record: {o['n']} past signal{'s' if o['n'] != 1 else ''}, {o['own_win']:.0f}% won, "
+         f"avg {o['own_avg']:+.2f}%")
+    if strategy == "GF":
+        t += f" when covered at {o['exit']} (its best cover time)"
+    return t + f". Blended with the all-stock rate for small samples: {o['win']:.0f}% win, avg {o['avg']:+.2f}%."
 
 
 def today_bars(bars, d: date):
@@ -266,8 +283,12 @@ def make_signal(strategy, sym, d, side, entry, stop, target, why, entry_note, ex
     s = dict(id=f"{strategy}|{d}|{sym}", strategy=strategy, strategy_name=p["name"], section=p["section"],
              sym=sym, date=str(d), side=side, entry=r2(entry), entry_note=entry_note, stop=r2(stop) if stop else None,
              target=r2(target) if target else None, exit_note=exit_note, prob=p["win"], prob_n=p["n"],
-             prob_oos=p.get("oos_win"), stock_hist=stock_hist(strategy, sym), why=why,
+             prob_oos=p.get("oos_win"), prob_pool=p["win"], prob_src="all stocks", stock_hist=stock_hist(strategy, sym), why=why,
              status="open", result=None, created=now_ist().isoformat(timespec="seconds"))
+    o = own(strategy, sym)
+    if o and sym not in MID_SET:
+        s.update(prob=o["win"], prob_n=o["n"], prob_src="this stock", own=o if strategy != "GF" else
+                 {k: o[k] for k in ("n", "own_win", "own_avg", "win", "avg", "exit", "target_pct")})
     if extra:
         s.update(extra)
     if sym in MID_SET:
@@ -331,12 +352,23 @@ def scan_intraday(src, d, daily, nifty_daily):
         grp = "mid" if r["sym"] in MID_SET else "core"
         i = rank[grp]; rank[grp] += 1
         e = r["px"]
-        sig = make_signal("GF", r["sym"], d, "SHORT", e, tick(e * 1.015),
-                          tick(e * (1 - PRIORS["GF"]["med_win"] / 100)),
+        o = own("GF", r["sym"]) if r["sym"] not in MID_SET else None
+        ex = o["exit"] if o else GF_EXIT_DEFAULT
+        tgt = o["target_pct"] if o else PRIORS["GF"]["med_win"]
+        why_ex = (f"its own best cover time from {o['n']} past setups" if o else "best cover time across all stocks")
+        sig = make_signal("GF", r["sym"], d, "SHORT", e, tick(e * 1.015), tick(e * (1 - tgt / 100)),
                           f"Gap {r['gap']:+.1f}%, now {r['drop']:+.2f}% from open, opening volume {r['rv']:.1f}× normal. "
                           + prob_note("GF", r["sym"]),
-                          "Short at the 9:20 price", "Cover at 10:20 (or stop)",
-                          dict(rank=i + 1, over_limit=i >= MAX_GF_PER_DAY, exit_due=f"{d} 10:20"))
+                          "Short at the 9:20 price", f"Cover at {ex} ({why_ex}), or at the 1.5% stop",
+                          dict(rank=i + 1, over_limit=i >= MAX_GF_PER_DAY, exit_due=f"{d} {ex}",
+                               exit_time=ex, exit_idx=GF_EXIT_IDX[ex]))
+        if o and o["avg"] <= 0:
+            # the setup matched, but on its own history this stock has lost money on it: list it, don't call it
+            watch.append(dict(sym=r["sym"], strategy="GF", px=r2(e), closeness=0, extra=r,
+                              note=f"setup matched, but this stock's own record is negative ({o['n']} past, "
+                                   f"{o['own_win']:.0f}% won, avg {o['own_avg']:+.2f}%), so no call"))
+            rank[grp] -= 1
+            continue
         sigs.append(sig)
     fades = [x for x in fades if x.get("sym") not in MID_SET]   # first-minute fades: large caps only
     if fades:
@@ -557,7 +589,7 @@ def score(sig, src, daily, m1_cache, d_now, t_now):
                 return True
             return False
         start = 5 if k == "GF" else 1
-        end = 64 if k == "GF" else 14  # last minute index held (10:19 / 9:29)
+        end = sig.get("exit_idx", 64) if k == "GF" else 14  # last minute index held (10:19 by default / 9:29)
         held = [b for b in tb if start <= minute_idx(b["t"]) <= end]
         if not held:
             return False
@@ -577,7 +609,7 @@ def score(sig, src, daily, m1_cache, d_now, t_now):
         last = held[-1]
         pnl = sg * (last["c"] / e - 1) * 100 - 0.1
         if minute_idx(last["t"]) >= end or d_now > sd:
-            done(pnl, "time exit 10:20" if k == "GF" else "time exit 9:30", last["c"])
+            done(pnl, f"time exit {sig.get('exit_time', '10:20')}" if k == "GF" else "time exit 9:30", last["c"])
         else:
             live(pnl, f"live at {last['t']:%H:%M}")
         return True

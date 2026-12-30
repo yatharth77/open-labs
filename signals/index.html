@@ -142,7 +142,7 @@ dialog ol{font-size:13px;color:var(--ink2);padding-left:18px}
 const REPO = "yatharth77/open-labs", WF = "signals.yml", PAGE = 5;
 const SECTIONS = [
  {key:"intraday", time:"9:20", title:"9:20 · Intraday",
-  blurb:"Failed gap-up short (and the 9:16 first-minute fade, shown as a record). Exit by 10:20.", strategies:["GF","OFL","OFS"]},
+  blurb:"Failed gap-up short (and the 9:16 first-minute fade, shown as a record). Each stock covers at its own best time (10:20–15:15) from its past setups.", strategies:["GF","OFL","OFS"]},
  {key:"long", time:"11:00", title:"11:00 · Long term",
   blurb:"Volume Breakout S9, 52-week-high breakout and dip-in-uptrend. Holds of 21–63 sessions.", strategies:["S9","B4","A2","A5"]},
  {key:"overnight", time:"15:00", title:"15:00 · Overnight",
@@ -291,15 +291,18 @@ function drawTable(key) {
       const tags = (s.preview ? '<span class="tag warn">preview</span>' : "") + (s.over_limit ? '<span class="tag">over daily limit</span>' : "") + (s.late ? '<span class="tag">9:16 record</span>' : "") + (s.manual ? '<span class="tag">manual</span>' : "");
       const id = key + "-" + (st.page * PAGE + i);
       return `<tr class="row" data-d="${id}">
-        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
+        <td class="c-sym" data-l="Stock"><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid, s.own)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
         <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}</td>
         <td class="n" data-l="Entry">₹${fmt(s.entry)}<div class="small">${esc(s.entry_note)}</div></td>
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
-        <td class="n" data-l="Probability">${s.mid ? `<b>untested</b><div class="small">large caps: ${s.prob}%</div>` : `<b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div>`}</td>
+        <td class="n" data-l="Probability">${s.mid ? `<b>untested</b><div class="small">large caps: ${s.prob}%</div>` : (s.prob_src === "this stock"
+          ? `<b title="${esc(`This stock's own record: ${s.own.n} past signals, ${s.own.own_win}% won (avg ${s.own.own_avg}%). Blended toward the all-stock rate because the sample is small.`)}">${s.prob}%</b><div class="small">this stock · ${s.prob_n} past<br>all stocks ${s.prob_pool}%</div>`
+          : s.prob_src ? `<b>${s.prob}%</b><div class="small">all stocks · no history on this stock</div>`
+          : `<b>${s.prob}%</b><div class="small">${s.prob_n.toLocaleString("en-IN")} past trades</div>`)}</td>
         <td class="c-opt" data-l="Options (tap row for details)">${optionCell(s)}</td>
         <td class="c-res" data-l="Result">${resultCell(s)}</td></tr>
-        <tr class="detail" id="${id}" hidden><td colspan="8">${esc(s.why)}<br><b>Exit:</b> ${esc(s.exit_note)}${s.prob_oos ? ` · 2022–26 win rate ${s.prob_oos}%` : ""}${(() => { const p = !s.preview && optionPlan(s); return p ? `<div class="optdetail"><b>Options version (learning):</b> ${optionExplain(s, p)}</div>` : ""; })()}</td></tr>`;
+        <tr class="detail" id="${id}" hidden><td colspan="8">${esc(s.why)}<br><b>Exit:</b> ${esc(s.exit_note)}${s.prob_oos ? ` · all-stock 2022–26 win rate ${s.prob_oos}%` : ""}${(() => { const p = !s.preview && optionPlan(s); return p ? `<div class="optdetail"><b>Options version (learning):</b> ${optionExplain(s, p)}</div>` : ""; })()}</td></tr>`;
     }).join("") + `</tbody></table>` + pager(rows.length, st.page);
   el.querySelectorAll("tr.row").forEach(tr => tr.onclick = () => { const d = document.getElementById(tr.dataset.d); d.hidden = !d.hidden; });
   el.querySelectorAll(".pager button").forEach(b => b.onclick = () => { st.page = +b.dataset.go; drawTable(key); });
@@ -441,7 +444,8 @@ function codeChip(code) {
   if (!code) return ""; const r = stratRank(code), p = DATA.priors?.[code];
   return `<a class="code" href="#rankcard" title="${esc((p?.name || code) + (r ? ` — rank ${r} of ${Object.keys(DATA.priors || {}).length} by win rate` : ""))}">${r ? "#" + r + " " : ""}${esc(code)}</a>`;
 }
-function sizeBadge(code, mid) {
+function sizeBadge(code, mid, own) {
+  if (own && own.n >= 5 && own.avg <= 0) return `<span class="size X" title="${esc(`On its own history this stock has lost on this rule: ${own.n} past signals, ${own.own_win}% won, avg ${own.own_avg}%`)}">Size: Paper only</span>`;
   if (mid) return `<span class="size X" title="Midcap: the rules were backtested on the 111 large caps only. Paper-trade until it has a record.">Size: Paper only</span><span class="tag">midcap</span>`; const z = sizeTier(code); return z ? `<span class="size ${z.k}" title="${esc(z.why)}">Size: ${z.t}</span>` : ""; }
 function renderRank() {
   const P = DATA.priors || {};
