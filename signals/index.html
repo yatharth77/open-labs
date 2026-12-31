@@ -40,6 +40,7 @@ tr.detail td{background:var(--page);font-size:13px;color:var(--ink2)}
 .buy{color:var(--good);font-weight:600}.short{color:var(--bad);font-weight:600}
 .win{color:var(--good)}.loss{color:var(--bad)}.open{color:var(--ink2)}
 .code{font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;margin-left:6px;white-space:nowrap;background:var(--ink);color:var(--surface);text-decoration:none}
+.exit{font-size:12px;font-weight:400;color:var(--ink);margin-top:3px;line-height:1.35}
 .score{display:inline-block;font-size:12px;font-weight:700;padding:1px 7px;border-radius:10px;margin-right:6px;white-space:nowrap;background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--ink);font-variant-numeric:tabular-nums}
 .size{font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;margin-left:4px;white-space:nowrap;border:1px solid currentColor}
 .size.L{color:var(--good)}.size.N{color:var(--ink2)}.size.S{color:#c98a00}.size.X{color:var(--bad)}
@@ -225,6 +226,14 @@ function sectionRows(key) {
   else rows.sort((a, b) => ((a.over_limit ? 1 : 0) - (b.over_limit ? 1 : 0)) || (trustScore(b) - trustScore(a)) || b.date.localeCompare(a.date));
   return rows;
 }
+// Exit shown on the row itself. 9:20 shorts: the cover time picked from this stock's own past setups.
+function exitLine(s) {
+  if (s.exit_time) {
+    const own = s.own && s.own.exit === s.exit_time;
+    return `<div class="exit" title="${esc(s.exit_note || "")}">Exit: cover at <b>${esc(s.exit_time)}</b><br><span class="small">${own ? "this stock's best time" : "best time across all stocks"} · or 1.5% stop</span></div>`;
+  }
+  return s.exit_note ? `<div class="exit small">Exit: ${esc(s.exit_note)}</div>` : "";
+}
 // Trust score = win rate × log10(past trades + 1): a high win rate on many past trades ranks first;
 // 60% on 100 trades (120) beats 75% on 4 trades (52). Stocks with no own history (and midcaps) count as 1 past trade.
 function trustScore(s) {
@@ -302,7 +311,7 @@ function drawTable(key) {
       const id = key + "-" + (st.page * PAGE + i);
       return `<tr class="row" data-d="${id}">
         <td class="c-sym" data-l="Stock"><span class="score" title="Score = win rate × log10(past trades + 1). ${(st.filter || "now") === "past" ? "Past calls are listed newest first." : "Calls are sorted by this, highest first."}">#${st.page * PAGE + i + 1} · Score ${trustScore(s)}</span><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid, s.own)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
-        <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}</td>
+        <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}${exitLine(s)}</td>
         <td class="n" data-l="Entry">₹${fmt(s.entry)}<div class="small">${esc(s.entry_note)}</div></td>
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
