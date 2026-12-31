@@ -5,7 +5,7 @@ Runs on the Mac (standard library only) every weekend via mac/agent.py, after a 
 
 9:20 failed gap-up short (GF):
   history  = signals/gf_hist.csv.gz  - every setup 2015-03 .. 2026-04-08 from the 11-year minute file,
-             with the net result (% after 0.1% costs) for each cover time 10:20 .. 15:15 and the 1.5% stop
+             with the net result (% after 0.1% costs) for each cover time 10:20 .. 15:15 and the 1% stop (history recomputed with 1% on 31 Dec 2026)
   new days = nifty-data-live/YYYY/MM/*.csv.gz  (collected daily by the Mac) - same rules, recomputed here
   For each stock: its own result at every cover time, blended toward the all-stock figure when it has few
   setups (own weight = n / (n + 15)); its cover time = the best of those; its target = its median win.
@@ -90,12 +90,12 @@ def live_setups(live):
                 gap, drop = O / pc - 1, E5 / O - 1
                 rv = v4 / base if base else 0
                 if gap >= 0.01 and drop <= -0.004 and rv >= 1.2:
-                    stop = E5 * 1.015
+                    stop = E5 * (1 + E.GF_STOP)
                     hit = next((i for i in range(5, 360) if i in bars and bars[i][1] >= stop), 10 ** 6)
                     r = dict(sym=sym, day=day, gap=round(gap * 100, 4), mid=sym in E.MID_SET)
                     for k, j in EXITS.items():
                         if hit < j:
-                            pnl = -1.5
+                            pnl = -E.GF_STOP * 100
                         else:
                             b = bar_at(bars, j) if j == 360 else bar_at(bars, j - 1)
                             px = b[0] if (j == 360 and 360 in bars) else b[3]

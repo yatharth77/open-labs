@@ -46,6 +46,9 @@ try:
 except Exception:
     PROFILES = {"rules": {}}
 GF_EXIT_DEFAULT = (PROFILES.get("GF_pool") or {}).get("exit", "10:20")
+# 9:20 short stop: 1% above entry from 1 Jan 2027 (was 1.5%). Same average profit in the backtest
+# (+0.21% vs +0.19% per trade), smaller losses (−1.1% vs −1.6%), wins a bit less often (46% vs 51%).
+GF_STOP = 0.01
 GF_EXIT_IDX = {"10:20": 64, "11:20": 124, "12:20": 184, "13:20": 244, "14:20": 304, "15:15": 359}
 
 
@@ -471,10 +474,10 @@ def scan_intraday(src, d, daily, nifty_daily):
         ex = o["exit"] if o else GF_EXIT_DEFAULT
         tgt = o["target_pct"] if o else PRIORS["GF"]["med_win"]
         why_ex = (f"its own best cover time from {o['n']} past setups" if o else "best cover time across all stocks")
-        sig = make_signal("GF", r["sym"], d, "SHORT", e, tick(e * 1.015), tick(e * (1 - tgt / 100)),
+        sig = make_signal("GF", r["sym"], d, "SHORT", e, tick(e * (1 + GF_STOP)), tick(e * (1 - tgt / 100)),
                           f"Gap {r['gap']:+.1f}%, now {r['drop']:+.2f}% from open, opening volume {r['rv']:.1f}× normal. "
                           + prob_note("GF", r["sym"]),
-                          "Short at the 9:20 price", f"Cover at {ex} ({why_ex}), or at the 1.5% stop",
+                          "Short at the 9:20 price", f"Cover at {ex} ({why_ex}), or at the {GF_STOP * 100:g}% stop",
                           dict(rank=i + 1, over_limit=i >= MAX_GF_PER_DAY, exit_due=f"{d} {ex}",
                                exit_time=ex, exit_idx=GF_EXIT_IDX[ex]))
         if o and o["avg"] <= 0:
@@ -711,7 +714,8 @@ def score(sig, src, daily, m1_cache, d_now, t_now):
         held = [b for b in tb if start <= minute_idx(b["t"]) <= end]
         if not held:
             return False
-        stop = e * (1 + 0.015) if k == "GF" else e * (1 - sg * 0.01)
+        # GF: the stop the call was issued with (1.5% before 31 Dec 2026, 1% from 1 Jan 2027)
+        stop = (sig.get("stop") or e * 1.015) if k == "GF" else e * (1 - sg * 0.01)
         best = e
         for b in held:
             adverse = b["h"] if sg < 0 else b["l"]
