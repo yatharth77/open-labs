@@ -47,23 +47,40 @@ def cost_pts(entry, exit_, slip):
     return 4 * slip + STT * entry + CHG * (entry + exit_)
 
 
-def simulate(o1, c5, vw5, ends, slip, fill="next"):
-    """o1: combined 1-minute open by tod; c5/vw5: 5-min close / VWAP; ends: candle end tod.
+def simulate(o1, c5, vw5, ends, slip, fill="next", buf=0.0, maxn=99, tf=5):
+    """o1: combined 1-minute open by tod; c5/vw5: candle close / VWAP; ends: candle end tod.
+    buf: enter only below VWAP*(1-buf), exit only above VWAP*(1+buf). maxn: max entries a day.
     -> list of (entry, exit) combined premiums"""
-    trades, pos, e = [], False, 0.0
+    trades, pos, e, n = [], False, 0.0, 0
     for k, t in enumerate(ends):
         if t >= EXIT_TOD:
             if pos:
                 trades.append((e, o1[EXIT_TOD] if fill == "next" else c5[k - 1])); pos = False
             break
         px = o1[t] if fill == "next" else c5[k]
-        if not pos and c5[k] < vw5[k] and t < EXIT_TOD - 5:
-            pos, e = True, px
-        elif pos and c5[k] > vw5[k]:
+        if not pos and n < maxn and c5[k] < vw5[k] * (1 - buf) and t < EXIT_TOD - tf:
+            pos, e, n = True, px, n + 1
+        elif pos and c5[k] > vw5[k] * (1 + buf):
             trades.append((e, px)); pos = False
     if pos:
         trades.append((e, o1[EXIT_TOD]))
     return trades
+
+
+VARIANTS = {5: [("b1", 0.01, 99), ("b2", 0.02, 99), ("b3", 0.03, 99), ("one", 0.0, 1), ("one_b2", 0.02, 1)],
+            15: [("m15", 0.0, 99), ("m15_b2", 0.02, 99)]}
+
+
+def candles(cb, ce, pe, tf):
+    """combined candles of tf minutes -> (close, VWAP, end tod)"""
+    grp = (cb.index - FIRST_TOD) // tf
+    cl = cb.close.groupby(grp).last()
+    h = ce.high.groupby(grp).max() + pe.high.groupby(grp).max()
+    lo = ce.low.groupby(grp).min() + pe.low.groupby(grp).min()
+    v = cb.volume.groupby(grp).sum().values
+    w = v if (v.sum() > 0 and (v > 0).mean() > 0.8) else np.ones_like(v)
+    vw = np.cumsum(((h + lo + cl) / 3).values * w) / np.maximum(np.cumsum(w), 1e-9)
+    return cl.values, vw, FIRST_TOD + tf * (cl.index.values + 1)
 
 
 def process(sym, exp, prev, path, spot):
@@ -92,6 +109,16 @@ def process(sym, exp, prev, path, spot):
         cb = ce[["open", "high", "low", "close", "volume"]] + pe[["open", "high", "low", "close", "volume"]]
         if cb.close.isna().any():
             continue
+        lot, slip = LOT[sym], SLIP[sym]
+        o1 = dict(zip(cb.index, cb.open.values))
+        extra = {}
+        for tf in (5, 15):
+            cl, vwx, en = candles(cb, ce, pe, tf)
+            for name, buf, mx in VARIANTS[tf]:
+                tr = simulate(o1, cl, vwx, en, slip, "next", buf, mx, tf)
+                extra[f"net_{name}"] = round(sum((e - x - cost_pts(e, x, slip)) * lot - BROK for e, x in tr), 1)
+                extra[f"tr_{name}"] = len(tr)
+                extra[f"gross_{name}"] = round(sum(e - x for e, x in tr) * lot, 1)
         grp = (cb.index - FIRST_TOD) // 5
         c5 = cb.groupby(grp).agg(open=("open", "first"), high=("high", "sum"), low=("low", "sum"),
                                  close=("close", "last"), volume=("volume", "sum"))
@@ -104,9 +131,7 @@ def process(sym, exp, prev, path, spot):
         w = v if vol_ok else np.ones_like(v)                # no volume in the data -> time-weighted average
         vw = np.cumsum(tp.values * w) / np.maximum(np.cumsum(w), 1e-9)
         ends = FIRST_TOD + 5 * (c5.index.values + 1)
-        o1 = dict(zip(cb.index, cb.open.values))
         cl5 = c5.close.values
-        lot, slip = LOT[sym], SLIP[sym]
         out = {}
         for name, fill in (("main", "next"), ("close", "close")):
             tr = simulate(o1, cl5, vw, ends, slip, fill)
@@ -122,7 +147,7 @@ def process(sym, exp, prev, path, spot):
                          won=sum(1 for e, x in tr if e - x - cost_pts(e, x, slip) - BROK / lot > 0),
                          gross_pts=round(gross, 2), net=round(net, 1), net_slip2=round(net2, 1),
                          net_close=round(out["close"][2], 1), base=round(base, 1),
-                         vol_ok=bool(vol_ok), day_range_pts=round(float(cb.close.max() - cb.close.min()), 2)))
+                         vol_ok=bool(vol_ok), day_range_pts=round(float(cb.close.max() - cb.close.min()), 2), **extra))
     return rows
 
 
@@ -186,6 +211,19 @@ if __name__ == "__main__":
                                        **summarise(gg, "net")))
             res["summary"].append(dict(sym=sym, period=f"dte{int(dte_b)}{'+' if dte_b == 3 else ''}",
                                        variant="Plain short 09:20-15:15", **summarise(gg, "base")))
+    vlab = {"b1": "VWAP rule, 1% buffer", "b2": "VWAP rule, 2% buffer", "b3": "VWAP rule, 3% buffer",
+            "one": "VWAP rule, first trade only", "one_b2": "First trade only, 2% buffer",
+            "m15": "VWAP rule on 15-min candles", "m15_b2": "15-min candles, 2% buffer"}
+    res["variants"] = []
+    for sym, g in R.groupby("sym"):
+        for period, gg in (("all", g), ("post_nov2024", g[g.date >= "2024-11-20"])):
+            for k, lab in vlab.items():
+                x = gg[f"net_{k}"]; yrs = x.groupby(gg.date.str[:4]).sum()
+                res["variants"].append(dict(sym=sym, period=period, variant=lab, days=len(gg),
+                                            trades_per_day=round(gg[f"tr_{k}"].mean(), 2),
+                                            gross=round(gg[f"gross_{k}"].mean()), avg=round(x.mean()),
+                                            day_win=round(100 * (x > 0).mean(), 1), worst=round(x.min()),
+                                            max_dd=round(max_dd(x.values)), yrs_pos=f"{(yrs > 0).sum()}/{len(yrs)}"))
     res["vol_ok_share"] = round(float(R.vol_ok.mean()), 3)
     json.dump(res, open(OUT / "straddle_vwap_results.json", "w"))
     print("done", len(R), "index-days; volume present on", res["vol_ok_share"])
