@@ -40,6 +40,8 @@ tr.detail td{background:var(--page);font-size:13px;color:var(--ink2)}
 .buy{color:var(--good);font-weight:600}.short{color:var(--bad);font-weight:600}
 .win{color:var(--good)}.loss{color:var(--bad)}.open{color:var(--ink2)}
 .code{font-size:11px;font-weight:700;padding:1px 7px;border-radius:4px;margin-left:6px;white-space:nowrap;background:var(--ink);color:var(--surface);text-decoration:none}
+.sizing{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}.sizing label{font-size:13px;white-space:nowrap}.sizing input{width:100px;margin-left:4px;padding:3px 6px;font:inherit;border:1px solid var(--line,#ccc);border-radius:6px;background:transparent;color:inherit}
+.qty{font-size:12px;margin-top:4px;padding:3px 6px;border-radius:6px;background:color-mix(in srgb,var(--ink) 7%,transparent);line-height:1.35}
 .exit{font-size:12px;font-weight:400;color:var(--ink);margin-top:3px;line-height:1.35}
 .score{display:inline-block;font-size:12px;font-weight:700;padding:1px 7px;border-radius:10px;margin-right:6px;white-space:nowrap;background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--ink);font-variant-numeric:tabular-nums}
 .size{font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;margin-left:4px;white-space:nowrap;border:1px solid currentColor}
@@ -91,6 +93,11 @@ dialog ol{font-size:13px;color:var(--ink2);padding-left:18px}
 </div></header>
 <main>
  <div id="banner"></div>
+ <section class="card sizing"><b>Position size</b>
+  <label>Capital ₹<input id="cap" type="number" inputmode="numeric" min="1000" step="1000"></label>
+  <label>Max loss per trade ₹<input id="risk" type="number" inputmode="numeric" min="100" step="100"></label>
+  <span class="small">Each call shows how many shares so that hitting its stop loses about this much. Calls with no stop are sized on their worst-10% past loss. Each call is sized on its own — taking several at once adds up.</span>
+ </section>
  <div class="tiles" id="tiles"></div>
  <section class="card" id="rankcard">
   <h2>Which rules to trust (ranked by backtest win rate)</h2>
@@ -226,6 +233,26 @@ function sectionRows(key) {
   else rows.sort((a, b) => ((a.over_limit ? 1 : 0) - (b.over_limit ? 1 : 0)) || (trustScore(b) - trustScore(a)) || b.date.localeCompare(a.date));
   return rows;
 }
+// Position size: shares so that the stop (or, with no stop, the rule's worst-10% past loss) costs about
+// the chosen max loss, never using more than the chosen capital. Saved in this browser only.
+function sizing() {
+  let cap = 100000, risk = 1000;
+  try { cap = +localStorage.getItem("cap") || cap; risk = +localStorage.getItem("risk") || risk; } catch (e) {}
+  return {cap, risk};
+}
+function qtyLine(s) {
+  if (!s.entry) return "";
+  const {cap, risk} = sizing(), p = DATA.priors?.[s.strategy] || {};
+  let perShare, how;
+  if (s.stop) { perShare = Math.abs(s.entry - s.stop); how = `stop ₹${fmt(s.stop)}`; }
+  else if (p.p10) { perShare = s.entry * Math.abs(p.p10) / 100; how = `no stop: sized on the rule's worst-10% past loss (${p.p10}%)`; }
+  else return "";
+  const byRisk = Math.floor(risk / perShare), byCap = Math.floor(cap / s.entry), q = Math.min(byRisk, byCap);
+  if (q < 1) return `<div class="qty">Size: <b>0 shares</b><br><span class="small">${byCap < 1 ? `1 share costs ₹${fmt(s.entry, 0)}, more than your capital` : `1 share could lose ₹${Math.round(perShare).toLocaleString("en-IN")}, more than your max loss`}</span></div>`;
+  const loss = Math.round(q * perShare), used = Math.round(q * s.entry);
+  const capped = byCap < byRisk ? " · capped by capital" : "";
+  return `<div class="qty" title="${esc(`${how}. ${q} × ₹${fmt(perShare)} loss per share ≈ ₹${loss.toLocaleString("en-IN")}. Costs and gaps past the stop can add to it.`)}">Size: <b>${q} share${q > 1 ? "s" : ""}</b><br><span class="small">max loss ≈ ₹${loss.toLocaleString("en-IN")} · uses ₹${used.toLocaleString("en-IN")}${capped}</span></div>`;
+}
 // Exit shown on the row itself. 9:20 shorts: the cover time picked from this stock's own past setups.
 function exitLine(s) {
   if (s.exit_time) {
@@ -311,7 +338,7 @@ function drawTable(key) {
       const id = key + "-" + (st.page * PAGE + i);
       return `<tr class="row" data-d="${id}">
         <td class="c-sym" data-l="Stock"><span class="score" title="Score = win rate × log10(past trades + 1). ${(st.filter || "now") === "past" ? "Past calls are listed newest first." : "Calls are sorted by this, highest first."}">#${st.page * PAGE + i + 1} · Score ${trustScore(s)}</span><span class="sym">${esc(s.sym)}</span>${codeChip(s.strategy)}${sizeBadge(s.strategy, s.mid, s.own)}${tags}<div class="small">${esc(s.strategy_name)} · ${esc(s.date)}</div></td>
-        <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}${exitLine(s)}</td>
+        <td data-l="Action" class="${s.side === "BUY" ? "buy" : "short"}">${s.side === "BUY" ? "Buy" : "Short sell"}${exitLine(s)}${qtyLine(s)}</td>
         <td class="n" data-l="Entry">₹${fmt(s.entry)}<div class="small">${esc(s.entry_note)}</div></td>
         <td class="n" data-l="Stop">${s.stop ? "₹" + fmt(s.stop) : "—"}<div class="small">${s.stop ? pct((s.stop / s.entry - 1) * 100, 1) : "time exit"}</div></td>
         <td class="n" data-l="Target">${s.target ? "₹" + fmt(s.target) : "—"}<div class="small">${s.target ? pct((s.target / s.entry - 1) * 100, 1) + (s.strategy === "A5" ? "" : " (median win)") : ""}</div></td>
@@ -529,6 +556,11 @@ $("#dlg").addEventListener("close", () => {
   if (v === "clear") { localStorage.removeItem("gh_token"); $("#status").textContent = "Token removed"; }
 });
 load(false);
+(() => {
+  const {cap, risk} = sizing(); $("#cap").value = cap; $("#risk").value = risk;
+  const save = () => { try { localStorage.setItem("cap", $("#cap").value); localStorage.setItem("risk", $("#risk").value); } catch (e) {} if (typeof DATA !== "undefined" && DATA) render(); };
+  $("#cap").addEventListener("change", save); $("#risk").addEventListener("change", save);
+})();
 setInterval(() => { if (!document.hidden) load(!!localStorage.getItem("gh_token")); }, 120000);
 </script>
 </body></html>
