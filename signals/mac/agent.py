@@ -6,7 +6,8 @@ GitHub's servers). launchd starts this every minute; it decides what is due:
   09:21+  intraday scan (once a day)       11:00+  long-term scan
   15:00+  overnight scan                   15:46+  scoring run
   any time: a Refresh request from the dashboard (signals/data/refresh_request.json)
-  weekends: fill missing days of minute data (Yahoo keeps ~30 days), then rebuild the per-stock profiles
+  weekends: fill missing days of minute data (Yahoo keeps ~30 days), top up the price archive
+            (daily / hourly / 5-minute, nifty-data-archive/), then rebuild the per-stock profiles
 
 Each run commits signals/data and pushes, so the dashboard on GitHub Pages updates.
 Logs: ~/.openlabs-signals/agent.log
@@ -74,11 +75,11 @@ def push(label, paths=("signals/data",)):
     log("push failed - will retry next minute")
 
 
-def ensure_sparse():
-    """the minute-data folder must be part of this sparse checkout to commit into it"""
+def ensure_sparse(folder="nifty-data-live"):
+    """a data folder must be part of this sparse checkout to commit into it"""
     r = git("sparse-checkout", "list", check=False)
-    if r.returncode == 0 and "nifty-data-live" not in r.stdout:
-        git("sparse-checkout", "add", "nifty-data-live", check=False)
+    if r.returncode == 0 and folder not in r.stdout:
+        git("sparse-checkout", "add", folder, check=False)
 
 
 def run(cmd):
@@ -92,12 +93,17 @@ def run(cmd):
         args, paths = [os.path.join(REPO, "signals", "profiles.py")], ["signals/stock_profiles.json"]
     elif cmd == "fresh":   # one-off: fresh Yahoo daily + 5-minute data for an independent re-check
         args, paths = [os.path.join(REPO, "signals", "fresh_fetch.py")], ["signals/fresh"]
+    elif cmd in ("archive", "archive_full"):   # permanent price archive (daily / 1h / 5m)
+        args = [os.path.join(REPO, "signals", "archive.py")] + (["--full"] if cmd == "archive_full" else [])
+        paths = ["nifty-data-archive"]
     elif cmd == "recent":
         args, paths = [os.path.join(REPO, "signals", "recent.py")], ["signals/data"]
     else:
         args, paths = [os.path.join(REPO, "signals", "engine.py"), "--section", cmd], ["signals/data"]
-    if "nifty-data-live" in paths:
-        ensure_sparse()
+    for folder in ("nifty-data-live", "nifty-data-archive"):
+        if folder in paths:
+            ensure_sparse(folder)
+            os.makedirs(os.path.join(REPO, folder), exist_ok=True)
     r = subprocess.run([PY, *args], cwd=REPO, capture_output=True, text=True, timeout=3600, env=env)
     log((r.stdout + r.stderr).strip()[-600:])
     push(cmd, paths)
@@ -150,6 +156,7 @@ def main():
         wk_flag = os.path.join(STATE, f"profiles-{now:%G-W%V}")
         if not weekday and os.path.exists(os.path.join(STATE, BF_FLAG)) and not os.path.exists(wk_flag):
             run("backfill")
+            run("archive")
             if run("profiles"):
                 open(wk_flag, "w").close()
         # monthly recent-performance check (first run of each month, after the close)
