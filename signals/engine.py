@@ -401,6 +401,61 @@ def open_vol_files():
     return _OPEN_VOL
 
 
+_MIN_DAILY = None
+
+
+def minute_daily():
+    """{sym: {date: (o, h, l, c, v)}} built from the Mac's saved 1-minute files (last 30 sessions)."""
+    global _MIN_DAILY
+    if _MIN_DAILY is None:
+        _MIN_DAILY = {}
+        root = os.path.join(os.path.dirname(HERE), "nifty-data-live")
+        for p in sorted(glob.glob(os.path.join(root, "*", "*", "*.csv.gz")))[-30:]:
+            try:
+                dd = date.fromisoformat(os.path.basename(p)[:10])
+                agg = {}
+                with gzip.open(p, "rt") as f:
+                    for r in csv.DictReader(f):
+                        o, h, l, c, v = (float(r[k] or 0) for k in ("open", "high", "low", "close", "volume"))
+                        a = agg.get(r["sym"])
+                        agg[r["sym"]] = [o, h, l, c, v] if a is None else [a[0], max(a[1], h), min(a[2], l), c, a[4] + v]
+                for sym, a in agg.items():
+                    _MIN_DAILY.setdefault(sym, {})[dd] = tuple(a)
+            except Exception as e:
+                print(f"  minute file unreadable {p}: {e}")
+    return _MIN_DAILY
+
+
+def repair_daily(daily, d):
+    """Yahoo's recent daily candles are sometimes wrong or missing (seen 1 Jan 2027: no 31 Dec bar for 32 stocks,
+    and 30 Dec closes matching no real price for 43). For completed sessions in the Mac's minute files, replace a
+    daily bar that is missing or whose close is >1% off the minute data; volume is scaled to daily terms."""
+    md, fixed = minute_daily(), 0
+    for s, bars in daily.items():
+        mins = md.get(s)
+        if not mins or not bars:
+            continue
+        byday = {b["t"].date(): b for b in bars}
+        ratios = [byday[k]["v"] / m[4] for k, m in mins.items() if k in byday and m[4] > 0
+                  and abs(byday[k]["c"] / m[3] - 1) <= 0.01]
+        ratio = sorted(ratios)[len(ratios) // 2] if ratios else 1.0
+        changed = False
+        for k, (o, h, l, c, v) in mins.items():
+            if k >= d or c <= 0:
+                continue
+            b = byday.get(k)
+            ref = b["c"] if b else next((byday[x]["c"] for x in sorted(byday, reverse=True) if x < k), None)
+            if ref is None or abs(ref / c - 1) > 0.15:
+                continue  # >15% apart = split/bonus (minute files are not adjusted), not a bad candle
+            if b is None or abs(b["c"] / c - 1) > 0.01:
+                byday[k] = dict(t=datetime(k.year, k.month, k.day, 9, 15, tzinfo=IST), o=o, h=h, l=l, c=c, v=v * ratio)
+                fixed += 1
+                changed = True
+        if changed:
+            daily[s] = [byday[k] for k in sorted(byday)]
+    return fixed
+
+
 # --------------------------------------------------------------------------- 9:20 intraday
 def scan_intraday(src, d, daily, nifty_daily):
     """Failed gap-up short (GF) + first-minute spike fades (OFL/OFS). Uses bars up to 9:19."""
@@ -844,6 +899,10 @@ def run(section, src=None, t_now=None):
     market_open_today = nifty_daily[-1]["t"].date() == d
     completed_today = t_now.hour * 60 + t_now.minute >= 15 * 60 + 35
     daily = fetch_all(src.daily, UNIVERSE)
+    try:
+        latest["daily_repairs"] = repair_daily(daily, d)
+    except Exception as e:
+        print("daily repair skipped:", e)
     m1_cache = {}
     sections = [section] if section in SCAN_TIME else (list(SCAN_TIME) if section == "all" else [])
     mins = t_now.hour * 60 + t_now.minute
