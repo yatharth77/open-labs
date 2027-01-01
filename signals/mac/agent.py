@@ -90,6 +90,8 @@ def run(cmd):
         args, paths = [os.path.join(REPO, "signals", "collect.py"), "--backfill"], ["nifty-data-live"]
     elif cmd == "profiles":
         args, paths = [os.path.join(REPO, "signals", "profiles.py")], ["signals/stock_profiles.json"]
+    elif cmd == "fresh":   # one-off: fresh Yahoo daily + 5-minute data for an independent re-check
+        args, paths = [os.path.join(REPO, "signals", "fresh_fetch.py")], ["signals/fresh"]
     elif cmd == "recent":
         args, paths = [os.path.join(REPO, "signals", "recent.py")], ["signals/data"]
     else:
