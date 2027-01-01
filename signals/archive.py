@@ -30,7 +30,7 @@ ROOT = os.path.join(REPO, "nifty-data-archive")
 SYMS = list(E.UNIVERSE) + [E.NIFTY, "^NSEBANK"]
 COLS = ["sym", "t", "o", "h", "l", "c", "v"]
 KIND = {  # name: (interval, range on --full, range on top-up, file key from ISO time)
-    "daily": ("1d", "max", "3mo", lambda t: t[:4]),
+    "daily": ("1d", "all", "3mo", lambda t: t[:4]),
     "1h": ("60m", "730d", "60d", lambda t: t[:4]),
     "5m": ("5m", "60d", "60d", lambda t: t[:7]),
 }
@@ -85,9 +85,13 @@ def main(full):
                                                            l=round(b["l"], 4), c=round(b["c"], 4), v=int(b["v"] or 0))
                 n_new += 1
         changed = 0
+        if full:   # drop files the new download no longer produces (e.g. old monthly-bar years)
+            for f in os.listdir(os.path.join(ROOT, name)) if os.path.isdir(os.path.join(ROOT, name)) else []:
+                if f.endswith(".csv.gz") and f[:-7] not in groups:
+                    os.remove(os.path.join(ROOT, name, f))
         for k, rows in groups.items():
             path = os.path.join(ROOT, name, f"{k}.csv.gz")
-            old = read(path)
+            old = {} if full else read(path)   # --full rebuilds files from scratch
             old.update(rows)
             changed += write(path, old)
         got = sum(1 for s in SYMS if data.get(s))

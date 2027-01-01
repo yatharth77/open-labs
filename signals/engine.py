@@ -187,7 +187,9 @@ class Yahoo:
 
     def chart(self, sym: str, interval: str, rng: str):
         ysym = sym if sym.startswith("^") else sym + ".NS"
-        path = f"/v8/finance/chart/{urllib.parse.quote(ysym)}?interval={interval}&range={rng}&includePrePost=false"
+        # rng "all" = explicit period from 1990 (range=max silently returns monthly bars for long histories)
+        span = f"period1=631152000&period2={int(time.time())}" if rng == "all" else f"range={rng}"
+        path = f"/v8/finance/chart/{urllib.parse.quote(ysym)}?interval={interval}&{span}&includePrePost=false"
         last = None
         for attempt in range(4):
             host = self.HOSTS[attempt % 2]
